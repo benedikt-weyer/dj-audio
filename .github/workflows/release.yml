@@ -1,0 +1,54 @@
+# Publishes the version in Cargo.toml ([workspace.package]) to crates.io when it is not there
+# yet, both crates, and tags it. crates.io's trusted publishing (GitHub OIDC) gives the token,
+# so none is stored here; each crate's settings on crates.io name this repository and this
+# workflow as its publisher.
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the tag
+      id-token: write # trusted publishing
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+
+      - name: Is this version new?
+        id: version
+        run: |
+          version=$(nix develop --command cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "dj-audio-analysis") | .version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          status=$(curl -s -o /dev/null -w '%{http_code}' \
+            -A "dj-audio release workflow (github.com/benedikt-weyer/dj-audio)" \
+            "https://crates.io/api/v1/crates/dj-audio-analysis/$version")
+          if [ "$status" = 200 ]; then
+            echo "new=false" >> "$GITHUB_OUTPUT"
+            echo "dj-audio $version is on crates.io already."
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - run: nix develop --command cargo test --workspace
+        if: steps.version.outputs.new == 'true'
+
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+        if: steps.version.outputs.new == 'true'
+
+      - run: nix develop --command cargo publish --workspace
+        if: steps.version.outputs.new == 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
+      - name: Tag the release
+        if: steps.version.outputs.new == 'true'
+        run: |
+          tag="v${{ steps.version.outputs.version }}"
+          git tag "$tag"
+          git push origin "$tag"

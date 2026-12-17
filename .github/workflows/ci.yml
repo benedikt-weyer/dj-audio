@@ -1,0 +1,19 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The dev shell has what the tests need and Ubuntu lacks: libKeyFinder, and ffmpeg 4.4
+      # (which writes stems the way Engine does).
+      - uses: DeterminateSystems/nix-installer-action@main
+      - run: nix develop --command cargo fmt --all --check
+      - run: nix develop --command cargo clippy --workspace --all-targets -- -D warnings
+      - run: nix develop --command cargo test --workspace
+      - run: nix develop --command cargo clippy -p dj-audio-analysis --no-default-features --all-targets -- -D warnings

@@ -1,0 +1,17 @@
+[package]
+name = "dj-audio-playback"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Playing tracks for DJ software: a play queue on its own audio thread, seeking, scratching, and Engine DJ's stems files (decrypted with a key the user gives, mixed per stem)"
+readme = "../README.md"
+keywords = ["dj", "audio", "playback", "stems", "scratch"]
+categories = ["multimedia::audio"]
+
+[dependencies]
+aes = "0.8.4"
+dirs = "7.0.0"
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "flac", "mp3", "mp4", "vorbis", "wav"] }
+tokio = { version = "1.54.1", features = ["sync"] }

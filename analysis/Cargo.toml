@@ -1,0 +1,27 @@
+[package]
+name = "dj-audio-analysis"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Analysing tracks for DJ software: beats and downbeats (Beat This!), key (libKeyFinder), structure (mix in, breakdowns, drops, mix out), energy and vocals (Essentia models), waveforms"
+readme = "../README.md"
+keywords = ["dj", "audio", "beat-tracking", "music", "analysis"]
+categories = ["multimedia::audio"]
+
+# `beats-and-key`: beats with Beat This! and the key with libKeyFinder (which has to be
+# installed: pkg-config must find `libkeyfinder`). `character`: energy and vocals with Essentia's
+# models through ONNX Runtime (loaded at run time, see `onnx`).
+[features]
+default = ["beats-and-key", "character"]
+beats-and-key = ["dep:beat-this", "dep:libkeyfinder-sys"]
+character = ["dep:ort", "dep:ebur128"]
+
+[dependencies]
+beat-this = { version = "1.1.0", default-features = false, optional = true }
+ebur128 = { version = "0.1.11", optional = true }
+libkeyfinder-sys = { version = "0.1.0", optional = true }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-27"], optional = true }
+realfft = "3.5.0"
+rodio = { version = "0.23.0", default-features = false, features = ["flac", "mp3", "mp4", "vorbis", "wav"] }
