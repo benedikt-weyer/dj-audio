@@ -1,4 +1,4 @@
-//! The character of a track: its energy (1 to 10) and whether it has vocals.
+//! The character of a track: its energy (1 to 20) and whether it has vocals.
 //!
 //! Both come from models of Essentia (Music Technology Group, UPF Barcelona), run with ONNX
 //! Runtime: Discogs-EffNet and MSD-MusiCNN make embeddings of the track's mel spectrogram,
@@ -17,9 +17,10 @@
 //! The energy is a fixed formula, fitted to no one's ratings: seven features (loudness, how
 //! fast the spectrum changes, tempo, arousal, aggressiveness, engagement, and how relaxed it is
 //! the other way round), each standardised by its mean and spread over a mixed library
-//! (`NORMS`), averaged, and turned into 1 to 10 by where that average falls among those of the
-//! mixed library (as a normal distribution): each step of the scale holds about a tenth of
-//! such a library. Vocals are there if the voice head finds them in enough of the track.
+//! (`NORMS`), averaged, and turned into 1 to 20 by where that average falls among those of the
+//! mixed library (as a normal distribution, made wider by `ENERGY_WIDENING` so that the ends
+//! of the scale are rarer than its middle: 20 takes about the top hundredth of such a library,
+//! where a step in the middle holds about a fifteenth of it). Vocals are there if the voice head finds them in enough of the track.
 
 use std::path::{Path, PathBuf};
 
@@ -69,7 +70,7 @@ pub const VOCAL_THRESHOLD: f64 = 0.35;
 /// What was found.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Character {
-    /// 1 to 10.
+    /// 1 to `ENERGY_MAX`.
     pub energy: u8,
     /// The average of the standardised features the energy is made of.
     pub score: f64,
@@ -175,10 +176,21 @@ impl Features {
     }
 }
 
-/// The energy, 1 to 10, of a score: where it falls among those of the mixed library.
+/// The highest energy.
+pub const ENERGY_MAX: u8 = 20;
+
+/// How much wider than the mixed library's spread of scores the energy scale is laid out:
+/// above 1, the steps at the ends take a smaller share of tracks than those in the middle, so
+/// that a loud, driving track is not at the top as a matter of course. (Without it the top
+/// step would be the loudest twentieth of the library, which most techno is in.)
+const ENERGY_WIDENING: f64 = 1.4;
+
+/// The energy, 1 to `ENERGY_MAX`, of a score: where it falls among those of the mixed
+/// library.
 pub fn energy(score: f64) -> u8 {
-    let share = normal_cdf(score / NORMS.score_spread);
-    (1.0 + (share * 10.0).floor()).clamp(1.0, 10.0) as u8
+    let share = normal_cdf(score / (NORMS.score_spread * ENERGY_WIDENING));
+    let max = f64::from(ENERGY_MAX);
+    (1.0 + (share * max).floor()).clamp(1.0, max) as u8
 }
 
 /// The standard normal distribution function (Abramowitz and Stegun 26.2.17; the error is
@@ -533,12 +545,18 @@ mod tests {
     #[test]
     fn the_energy_spreads_over_the_scale() {
         assert_eq!(energy(-10.0), 1);
-        assert_eq!(energy(10.0), 10);
+        assert_eq!(energy(10.0), ENERGY_MAX);
         assert_eq!(
             energy(0.0),
-            6,
-            "the middle of the library is the lower edge of 6"
+            11,
+            "the middle of the library is the lower edge of 11"
         );
+        // The top is for about the top hundredth of the library: the loudest tenth (the
+        // old top step) is no longer enough.
+        let spread = NORMS.score_spread;
+        assert_eq!(energy(1.29 * spread), 17);
+        assert_eq!(energy(2.2 * spread), 19);
+        assert_eq!(energy(2.35 * spread), 20);
         assert!((normal_cdf(0.0) - 0.5).abs() < 1e-7);
         assert!((normal_cdf(1.96) - 0.975).abs() < 1e-3);
     }
