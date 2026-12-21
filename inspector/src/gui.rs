@@ -684,6 +684,21 @@ fn facts(report: &Report) -> Element<'_, Message> {
         ));
     }
     let mut content = column![line].spacing(8);
+    if let (Some(was), Some(now)) = (
+        report.mix_out_from_structure,
+        report.cues.iter().find(|cue| cue.name == "Mix out"),
+    ) {
+        content = content.push(
+            text(format!(
+                "Mix out at {}: after the last drop-out, leaving at least {} bars (the structure had it at {})",
+                stamp(now.seconds),
+                dj_audio_analysis::events::MIN_MIX_OUT_BARS,
+                stamp(was)
+            ))
+            .size(11)
+            .color(muted()),
+        );
+    }
     if let Some(c) = &report.character {
         content = content.push(
             text(format!(

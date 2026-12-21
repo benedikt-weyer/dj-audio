@@ -56,6 +56,10 @@ pub struct Report {
     /// mid and high (above 5 kHz) band over each beat, against the song's loud beats (their
     /// 95th percentile is 255).
     pub levels: Vec<[u8; 3]>,
+    /// Where the structure put the mix out, if it was moved after the last drop-out (the cue
+    /// "Mix out" is where it is now).
+    #[serde(default)]
+    pub mix_out_from_structure: Option<f64>,
     /// The drop-outs and ratchets (`events`), found on the waveform's low band.
     #[serde(default)]
     pub moments: Vec<Moment>,
@@ -189,6 +193,7 @@ pub fn analyze(path: &Path, progress: &(dyn Fn(Stage, f32) + Sync)) -> Result<Re
         overview: Vec::new(),
         levels: Vec::new(),
         moments: Vec::new(),
+        mix_out_from_structure: None,
         timings: Vec::new(),
         notes: Vec::new(),
     };
@@ -320,6 +325,21 @@ pub fn analyze(path: &Path, progress: &(dyn Fn(Stage, f32) + Sync)) -> Result<Re
                         seconds,
                     })
                     .collect();
+                // The mix out after the last drop-out, leaving some bars.
+                let found_events = events::find(&report.beats, &columns, &found.sections);
+                if let Some(cue) = report.cues.iter_mut().find(|cue| cue.name == "Mix out") {
+                    let moved = events::mix_out(
+                        cue.seconds,
+                        &found_events,
+                        &report.beats,
+                        report.first_downbeat,
+                        events::MIN_MIX_OUT_BARS,
+                    );
+                    if (moved - cue.seconds).abs() > 1e-6 {
+                        report.mix_out_from_structure = Some(cue.seconds);
+                        cue.seconds = moved;
+                    }
+                }
                 report.cues.sort_by(|a, b| a.seconds.total_cmp(&b.seconds));
             }
             Err(error) => report.notes.push(format!("no structure: {error}")),
@@ -492,6 +512,7 @@ impl Report {
             })).collect::<Vec<_>>(),
             "sections": self.sections,
             "cues": self.cues,
+            "mix_out_from_structure": self.mix_out_from_structure,
             "character": self.character,
             "timings_ms": self.timings.iter().map(|(s, ms)| (s.name(), ms)).collect::<Vec<_>>(),
             "notes": self.notes,
@@ -569,6 +590,7 @@ mod tests {
             overview: Vec::new(),
             levels: Vec::new(),
             moments: Vec::new(),
+            mix_out_from_structure: None,
             timings: Vec::new(),
             notes: Vec::new(),
         }
