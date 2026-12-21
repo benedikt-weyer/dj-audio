@@ -974,7 +974,7 @@ dependencies = [
 
 [[package]]
 name = "dj-audio-analysis"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "beat-this",
  "ebur128",
@@ -986,7 +986,7 @@ dependencies = [
 
 [[package]]
 name = "dj-audio-inspector"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "dirs",
  "dj-audio-analysis",
@@ -1000,7 +1000,7 @@ dependencies = [
 
 [[package]]
 name = "dj-audio-playback"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "aes",
  "dirs",

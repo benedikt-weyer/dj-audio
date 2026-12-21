@@ -10,7 +10,8 @@
 //! *full* (the low band within 5 dB of the loud bars, and the mids within 10 dB), a *break*
 //! (no kick: a pulse under 2.5 dB, even if a rumble bass goes on; or no low band to speak of:
 //! below -12 dB, or below -6 dB with a pulse under 5 dB), *quiet*, or *beat* (the rest: a kick
-//! or bass without the full mix). The low band and the pulse are smoothed
+//! or bass without the full mix). In a track whose loud bars pulse less (a bass filling the low
+//! band between the kicks), those pulses are half its loud bars' typical pulse, and that pulse. The low band and the pulse are smoothed
 //! over three bars, the states by a majority over five, and runs of a state are sections,
 //! whose edges are moved onto the grid counted from the first downbeat of the track (the same
 //! one the mix in is on): to an eight-bar boundary if one is at most two bars away (breakdowns
@@ -317,7 +318,27 @@ fn bar_features(bands: &Bands, beats: &[Beat], duration: f64) -> Vec<Bar> {
 }
 
 /// The state of each bar.
+/// The pulse a kick has in this track: the median of its loud bars' (infinite without any). A
+/// track whose bass fills the low band between the kicks (a distorted, rolling bass) pulses
+/// less throughout: the pulses that say where a kick is are measured against it (never more
+/// than the fixed ones).
+fn typical_pulse(bars: &[Bar]) -> f64 {
+    let loud: Vec<f64> = bars
+        .iter()
+        .filter(|bar| bar.low >= FULL_LOW)
+        .map(|bar| bar.pulse)
+        .collect();
+    if loud.is_empty() {
+        f64::INFINITY
+    } else {
+        median(&loud)
+    }
+}
+
 fn classify(bars: &[Bar]) -> Vec<State> {
+    let typical = typical_pulse(bars);
+    let kickless = KICKLESS_PULSE.min(0.5 * typical);
+    let thin = BREAK_PULSE.min(typical);
     let smoothed = |value: fn(&Bar) -> f64, i: usize| {
         let window: Vec<f64> = bars[i.saturating_sub(1)..(i + 2).min(bars.len())]
             .iter()
@@ -330,11 +351,11 @@ fn classify(bars: &[Bar]) -> Vec<State> {
             let (bar, low, pulse) = (&bars[i], smoothed(|b| b.low, i), smoothed(|b| b.pulse, i));
             if bar.total < -24.0 {
                 State::Quiet
-            } else if pulse < KICKLESS_PULSE {
+            } else if pulse < kickless {
                 State::Break
             } else if low >= FULL_LOW && bar.mid >= FULL_MID {
                 State::Full
-            } else if low < BREAK_LOW || (low < THIN_LOW && pulse < BREAK_PULSE) {
+            } else if low < BREAK_LOW || (low < THIN_LOW && pulse < thin) {
                 // Without the low band there is no kick, whatever the pulse says.
                 State::Break
             } else {
@@ -557,9 +578,11 @@ fn mix_out(runs: &[(usize, usize, State)], first_kick: usize) -> Option<usize> {
 
 fn find(bars: &[Bar]) -> Found {
     let states = classify(bars);
+    // (A kick pulses 4 dB, or three quarters of what this track's kicks do.)
+    let kick_pulse = 4.0f64.min(0.75 * typical_pulse(bars));
     let first_kick = bars
         .iter()
-        .position(|bar| bar.low > -12.0 && bar.pulse > 4.0);
+        .position(|bar| bar.low > -12.0 && bar.pulse > kick_pulse);
     // (Counted from the first downbeat, like the mix in.)
     let runs = sections(&states, 0);
     let found_sections = runs
@@ -710,6 +733,28 @@ mod tests {
         }
         let found = only(find(&bars).cues, &[B, D]);
         assert_eq!(found, [(B, 16.0 * 2.0), (D, 40.0 * 2.0)]);
+    }
+
+    #[test]
+    fn a_kick_under_a_bass_that_fills_the_low_band_still_counts() {
+        // Drops whose kick pulses only 1.5 dB over a distorted bass, a breakdown without it
+        // (0.2 dB): the drops are full, the breakdown a break.
+        let drop = bar(0.0, 0.0, 1.5);
+        let pause = bar(-1.0, -4.0, 0.2);
+        let mut bars: Vec<Bar> = std::iter::repeat_n(drop, 32).collect();
+        bars.extend(std::iter::repeat_n(pause, 16));
+        bars.extend(std::iter::repeat_n(drop, 32));
+        for (i, bar) in bars.iter_mut().enumerate() {
+            bar.start = i as f64 * 2.0;
+            bar.end = bar.start + 2.0;
+        }
+        let found = find(&bars);
+        let states: Vec<State> = found.sections.iter().map(|s| s.2).collect();
+        assert_eq!(states, [State::Full, State::Break, State::Full]);
+        assert_eq!(
+            only(found.cues, &[B, D]),
+            [(B, 32.0 * 2.0), (D, 48.0 * 2.0)]
+        );
     }
 
     #[test]
