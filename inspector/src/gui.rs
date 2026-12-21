@@ -27,7 +27,8 @@ use iced::{
 };
 
 use crate::library::{Library, Song};
-use crate::report::{self, Part, Report, Stage};
+use crate::report::{self, Report, Stage};
+use dj_audio_analysis::parts::{self, Part};
 
 const SMALL: f32 = 13.0;
 /// The lengths, in bars, the zoomed-in timeline can show.
@@ -1049,7 +1050,7 @@ impl canvas::Program<Message> for Timeline<'_> {
         let (starts, columns) = if !self.half_beats || report.half_levels.is_empty() {
             (report.beats.clone(), &report.levels)
         } else {
-            (report::halves(&report.beats), &report.half_levels)
+            (parts::halves(&report.beats), &report.half_levels)
         };
         for (beat, level) in columns.iter().enumerate() {
             let Some(&start) = starts.get(beat) else {
