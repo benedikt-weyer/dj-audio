@@ -601,6 +601,11 @@ fn moments(report: &Report) -> Element<'_, Message> {
         };
         let what = if moment.kind == "Ratchet" {
             format!("Ratchet · {beats} · {} hits a beat", moment.hits_per_beat)
+        } else if moment.kick_kept {
+            format!(
+                "Drop-out, kick kept · {beats} · the bass between the kicks pulled ({:.0} % left)",
+                moment.depth * 100.0
+            )
         } else if moment.depth < 0.1 {
             format!("Drop-out · {beats} · all of the low end")
         } else {

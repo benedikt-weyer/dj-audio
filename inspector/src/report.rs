@@ -86,6 +86,9 @@ pub struct Moment {
     /// How much of the low band a drop-out leaves (0: all of it pulled; up to 0.55: partly).
     #[serde(default)]
     pub depth: f32,
+    /// A drop-out where the kick went on: only the bass between the kicks was pulled.
+    #[serde(default)]
+    pub kick_kept: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -293,6 +296,7 @@ pub fn analyze(path: &Path, progress: &(dyn Fn(Stage, f32) + Sync)) -> Result<Re
                         beats: event.beats,
                         hits_per_beat: event.hits_per_beat,
                         depth: event.depth,
+                        kick_kept: event.kick_kept,
                     })
                     .collect();
                 report
@@ -484,6 +488,7 @@ impl Report {
                 "beats": m.beats,
                 "hits_per_beat": (m.hits_per_beat > 0).then_some(m.hits_per_beat),
                 "left": (m.kind == "Drop-out").then(|| (f64::from(m.depth) * 100.0).round() / 100.0),
+                "kick_kept": (m.kind == "Drop-out").then_some(m.kick_kept),
             })).collect::<Vec<_>>(),
             "sections": self.sections,
             "cues": self.cues,

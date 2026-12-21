@@ -3,7 +3,8 @@
 //!
 //! - a **drop-out** (pull-out): the kick and bass pulled for a moment, half a beat to two bars,
 //!   and back (a longer gap is a breakdown, which [`structure`](crate::structure) finds); all of
-//!   the low end, or part of it (a partial drop-out: its `depth` says how much is left);
+//!   the low end, or part of it (a partial drop-out: its `depth` says how much is left), or the
+//!   bass between the kicks while the kick goes on (`kick_kept`);
 //! - a **ratchet** (ratcheting): a roll of kick hits, three or more a beat and at least two
 //!   more than the track has a beat in its full parts (so that a rolling bassline, a hit
 //!   between the kicks, is not one).
@@ -24,8 +25,6 @@ pub const MAX_DROP_OUT_BEATS: usize = 8;
 /// A half beat is out when its low band is at most this share of its surroundings (about
 /// −5 dB): partly pulled, or all.
 const OUT_SHARE: f32 = 0.55;
-/// ...and loud again around it at this much of them.
-const BACK_SHARE: f32 = 0.7;
 /// The beats around a moment that say how loud it is there (each way).
 const AROUND: usize = 16;
 /// The half beats before and after a drop-out that must be full: half a beat (a stutter, half
@@ -68,6 +67,9 @@ pub struct Event {
     /// For a drop-out, how much of the low band is left in it against its surroundings: 0 all
     /// gone, 0.55 the most a partial one has. 0 for a ratchet.
     pub depth: f32,
+    /// For a drop-out, the kick went on in it: only what is between the kicks (the bass) was
+    /// pulled, beat after beat.
+    pub kick_kept: bool,
 }
 
 /// The events of the audio file at `path`, on its `beats` (seconds), in its full parts: not in
@@ -198,8 +200,10 @@ fn drop_outs(beats: &[f64], low: &[f32], loud: f32) -> Vec<Event> {
     // (A part is full by its beats' first halves.)
     let full = |half: usize| around[half - half % 2] >= FULL_SHARE * loud;
     let out = |half: usize| full(half) && levels[half] <= OUT_SHARE * around[half];
-    let back = |half: usize| full(half) && levels[half] >= BACK_SHARE * around[half];
-    let mut events = Vec::new();
+    // (Around a drop-out the low end need only not be pulled: it may come back gradually.)
+    let not_out = |half: usize| full(half) && !out(half);
+    // The runs of pulled half beats...
+    let mut runs: Vec<(usize, usize, bool)> = Vec::new();
     let mut half = 0;
     while half < levels.len() {
         if !out(half) {
@@ -210,20 +214,34 @@ fn drop_outs(beats: &[f64], low: &[f32], loud: f32) -> Vec<Event> {
         while half < levels.len() && out(half) {
             half += 1;
         }
-        let length = half - start;
-        let before = start >= FULL_AROUND && (start - FULL_AROUND..start).all(back);
-        let after = half + FULL_AROUND <= levels.len() && (half..half + FULL_AROUND).all(back);
+        // ...one with the one before if only a kick (a beat's first half) is between them: the
+        // bass pulled beat after beat, the kick kept.
+        match runs.last_mut() {
+            Some(last) if start == last.1 + 1 && last.1 % 2 == 0 => {
+                last.1 = half;
+                last.2 = true;
+            }
+            _ => runs.push((start, half, false)),
+        }
+    }
+    let mut events = Vec::new();
+    for (start, end, kick_kept) in runs {
+        let length = end - start;
+        let before = start >= FULL_AROUND && (start - FULL_AROUND..start).all(not_out);
+        let after = end + FULL_AROUND <= levels.len() && (end..end + FULL_AROUND).all(not_out);
         if length <= 2 * MAX_DROP_OUT_BEATS && before && after {
-            let depth = (start..half)
+            let depth = (start..end)
+                .filter(|&h| out(h))
                 .map(|h| levels[h] / around[h].max(1e-6))
                 .fold(f32::INFINITY, f32::min);
             events.push(Event {
                 kind: Kind::DropOut,
                 start: starts[start],
-                end: end_of(half - 1),
+                end: end_of(end - 1),
                 beats: length as f64 / 2.0,
                 hits_per_beat: 0,
                 depth: depth.clamp(0.0, 1.0),
+                kick_kept,
             });
         }
     }
@@ -296,6 +314,7 @@ fn ratchets(
             beats: (beat - start) as f64,
             hits_per_beat: per_beat[per_beat.len() / 2],
             depth: 0.0,
+            kick_kept: false,
         });
     }
     events
@@ -409,6 +428,39 @@ mod tests {
         assert_eq!(
             found,
             [(20.25, 0.5, true), (30.0, 2.0, false)],
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn the_bass_pulled_beat_after_beat_under_the_kick_is_one_drop_out() {
+        // The second half of beats 40, 41 and 42 pulled (the kick on each beat kept), and
+        // beats 60 and 61 pulled, coming back at three fifths in beat 62.
+        let count = 32 * 4;
+        let beats: Vec<f64> = (0..count).map(|beat| beat as f64 * 0.5).collect();
+        let mut columns = vec![[0.0f32; 3]; count * 50];
+        for (at, column) in columns.iter_mut().enumerate() {
+            let (beat, within) = (at / 50, at % 50);
+            let mut level = (0.9 * (-(within as f32) / 6.0).exp()).max(0.4);
+            if (40..=42).contains(&beat) && within >= 25 {
+                level = 0.02;
+            }
+            if beat == 60 || beat == 61 {
+                level = 0.01;
+            }
+            if beat == 62 {
+                level *= 0.6;
+            }
+            column[0] = level;
+        }
+        let events = find(&beats, &columns, &[]);
+        let found: Vec<(f64, f64, bool)> = events
+            .iter()
+            .map(|e| (e.start, e.beats, e.kick_kept))
+            .collect();
+        assert_eq!(
+            found,
+            [(20.25, 2.5, true), (30.0, 2.0, false)],
             "{events:?}"
         );
     }
