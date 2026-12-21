@@ -68,6 +68,9 @@ pub struct Report {
     /// mid and high (above 5 kHz) band over each beat, against the song's loud beats (their
     /// 95th percentile is 255).
     pub levels: Vec<[u8; 3]>,
+    /// The same for each half beat, for drawing the waveform finer (empty in an older report).
+    #[serde(default)]
+    pub half_levels: Vec<[u8; 3]>,
     /// Where the structure put the mix out, if it was moved after the last drop-out (the cue
     /// "Mix out" is where it is now).
     #[serde(default)]
@@ -207,6 +210,7 @@ pub fn analyze(path: &Path, progress: &(dyn Fn(Stage, f32) + Sync)) -> Result<Re
         character: None,
         overview: Vec::new(),
         levels: Vec::new(),
+        half_levels: Vec::new(),
         moments: Vec::new(),
         mix_out_from_structure: None,
         timings: Vec::new(),
@@ -291,6 +295,7 @@ pub fn analyze(path: &Path, progress: &(dyn Fn(Stage, f32) + Sync)) -> Result<Re
                 report.duration = peaks.duration_seconds;
             }
             report.levels = levels(&report.beats, &peaks.columns);
+            report.half_levels = levels(&halves(&report.beats), &peaks.columns);
             report.numbers = numbers(&report.levels, report.first_downbeat);
             columns = peaks.columns;
         }
@@ -405,6 +410,20 @@ pub fn analyze(path: &Path, progress: &(dyn Fn(Stage, f32) + Sync)) -> Result<Re
         ));
     }
     Ok(report)
+}
+
+/// Where each half beat of `beats` starts (the last beat's second half as long as its first).
+pub fn halves(beats: &[f64]) -> Vec<f64> {
+    let mut halves = Vec::with_capacity(beats.len() * 2);
+    for (index, &beat) in beats.iter().enumerate() {
+        let next = beats
+            .get(index + 1)
+            .copied()
+            .unwrap_or_else(|| beat + (beat - beats[index.saturating_sub(1)]).max(0.01));
+        halves.push(beat);
+        halves.push((beat + next) / 2.0);
+    }
+    halves
 }
 
 /// The mean of each band's columns (`waveform::COLUMNS_PER_SECOND`) over each beat, against the
@@ -843,6 +862,7 @@ mod tests {
             character: None,
             overview: Vec::new(),
             levels: Vec::new(),
+            half_levels: Vec::new(),
             moments: Vec::new(),
             mix_out_from_structure: None,
             timings: Vec::new(),

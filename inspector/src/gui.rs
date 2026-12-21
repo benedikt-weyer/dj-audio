@@ -1000,11 +1000,23 @@ impl canvas::Program<Message> for Timeline<'_> {
         // The waveform: three lanes, the low band at the bottom.
         let waveform = Self::CUES;
         let lane = Self::WAVEFORM / 3.0;
-        for (beat, level) in report.levels.iter().enumerate() {
-            let Some(&start) = report.beats.get(beat) else {
+        // (Each half beat, if the report has them; else each beat.)
+        let (starts, columns) = if report.half_levels.is_empty() {
+            (report.beats.clone(), &report.levels)
+        } else {
+            (report::halves(&report.beats), &report.half_levels)
+        };
+        for (beat, level) in columns.iter().enumerate() {
+            let Some(&start) = starts.get(beat) else {
                 break;
             };
-            let end = report.beats.get(beat + 1).copied().unwrap_or(start + 0.5);
+            if start > self.to {
+                break;
+            }
+            let end = starts.get(beat + 1).copied().unwrap_or(start + 0.25);
+            if end < self.from {
+                continue;
+            }
             let (from, to) = (x(start), x(end).max(x(start) + 1.0));
             for (band, color) in BANDS.iter().enumerate() {
                 let bottom = waveform + lane * (3 - band) as f32;
@@ -1099,20 +1111,17 @@ impl canvas::Program<Message> for Timeline<'_> {
             }
             let number = report.number(index);
             let (bar, phrase) = (number.rem_euclid(4) == 0, number.rem_euclid(64) == 0);
-            let alpha = if phrase && pixels_per_beat * 64.0 >= 6.0 {
-                0.45
+            // (Bars and phrases amber, beats white.)
+            let color = if phrase && pixels_per_beat * 64.0 >= 6.0 {
+                Color::from_rgba(1.0, 0.72, 0.2, 0.6)
             } else if bar && pixels_per_beat * 4.0 >= 6.0 {
-                0.22
+                Color::from_rgba(1.0, 0.72, 0.2, 0.32)
             } else if pixels_per_beat >= 6.0 {
-                0.09
+                Color::from_rgba(1.0, 1.0, 1.0, 0.09)
             } else {
                 continue;
             };
-            frame.fill_rectangle(
-                Point::new(x(beat), 0.0),
-                Size::new(1.0, grid_bottom),
-                Color::from_rgba(1.0, 1.0, 1.0, alpha),
-            );
+            frame.fill_rectangle(Point::new(x(beat), 0.0), Size::new(1.0, grid_bottom), color);
         }
 
         let top = top + Self::MOMENTS + 4.0;
