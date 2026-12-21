@@ -30,6 +30,8 @@ use crate::library::{Library, Song};
 use crate::report::{self, Part, Report, Stage};
 
 const SMALL: f32 = 13.0;
+/// The lengths, in bars, the zoomed-in timeline can show.
+const ZOOMS: [u32; 4] = [4, 8, 16, 32];
 /// What the file dialog offers.
 const EXTENSIONS: [&str; 7] = ["mp3", "flac", "wav", "ogg", "m4a", "mp4", "aiff"];
 
@@ -67,6 +69,8 @@ enum Message {
     Played(Box<Status>),
     /// Put this on the clipboard.
     Copy(String),
+    /// How many bars the zoomed-in timeline shows.
+    Zoom(u32),
     ScreenshotDue,
     Screenshot(iced::window::Screenshot),
 }
@@ -84,6 +88,8 @@ struct App {
     error: Option<String>,
     /// Where the playhead is (or was last put, when nothing plays), in seconds.
     cursor: f64,
+    /// How many bars the zoomed-in timeline shows.
+    zoom_bars: u32,
     /// Where to save a picture of the window, until it is taken.
     screenshot: Option<PathBuf>,
 }
@@ -100,6 +106,7 @@ impl App {
             status: Status::default(),
             error: None,
             cursor: 0.0,
+            zoom_bars: 16,
             screenshot: std::env::var_os("DJ_AUDIO_INSPECTOR_SCREENSHOT").map(PathBuf::from),
         };
         let mut app = app;
@@ -273,6 +280,7 @@ impl App {
                 });
             }
             Message::Copy(text) => return iced::clipboard::write(text),
+            Message::Zoom(bars) => self.zoom_bars = bars,
             Message::Seek(seconds) => {
                 self.cursor = seconds;
                 let Some(song) = self.picked_song().cloned() else {
@@ -359,6 +367,15 @@ impl App {
             },
             |status| Message::Played(Box::new(status)),
         )
+    }
+
+    /// The stretch the zoomed-in timeline shows: `zoom_bars` bars around the playhead (or where
+    /// it was put), within the song.
+    fn zoomed_stretch(&self, report: &Report) -> (f64, f64) {
+        let bar = 240.0 / report.bpm.unwrap_or(128.0);
+        let length = (f64::from(self.zoom_bars) * bar).min(report.duration.max(1e-3));
+        let from = (self.cursor - length / 2.0).clamp(0.0, (report.duration - length).max(0.0));
+        (from, from + length)
     }
 
     fn picked_song(&self) -> Option<&Song> {
@@ -523,13 +540,43 @@ impl App {
             return content.into();
         };
         content = content.push(facts(report));
+        let zoomed = self.zoomed_stretch(report);
+        content = content.push(
+            canvas_widget(Timeline::whole(report, self.playhead(), Some(zoomed)))
+                .width(Fill)
+                .height(Timeline::HEIGHT),
+        );
+        let mut zoom = row![text("Zoomed in:").size(12).color(muted())]
+            .spacing(6)
+            .align_y(iced::Center);
+        for bars in ZOOMS {
+            zoom = zoom.push(
+                button(text(format!("{bars} bars")).size(11))
+                    .style(if self.zoom_bars == bars {
+                        button::primary
+                    } else {
+                        button::secondary
+                    })
+                    .on_press(Message::Zoom(bars)),
+            );
+        }
+        zoom = zoom.push(
+            text("(around the playhead; it follows it while the song plays)")
+                .size(11)
+                .color(muted()),
+        );
+        content = content.push(zoom);
         content = content.push(
             canvas_widget(Timeline {
                 report,
                 playhead: self.playhead(),
+                from: zoomed.0,
+                to: zoomed.1,
+                zoomed: true,
+                mark: None,
             })
             .width(Fill)
-            .height(Timeline::HEIGHT),
+            .height(Timeline::ZOOMED_HEIGHT),
         );
         content = content.push(legend());
         content = content.push(row![timings(report), notes(report)].spacing(16));
@@ -837,6 +884,12 @@ fn legend<'a>() -> Element<'a, Message> {
 struct Timeline<'a> {
     report: &'a Report,
     playhead: Option<f64>,
+    /// The stretch of the song it shows, in seconds (the whole of it, or zoomed in).
+    from: f64,
+    to: f64,
+    /// Zoomed in: every beat in the bars row, no overview. Else: the zoomed stretch marked.
+    zoomed: bool,
+    mark: Option<(f64, f64)>,
 }
 
 impl Timeline<'_> {
@@ -857,6 +910,20 @@ impl Timeline<'_> {
         + Self::MOMENTS
         + Self::OVERVIEW
         + 14.0;
+    /// Zoomed in, without the overview.
+    const ZOOMED_HEIGHT: f32 = Self::HEIGHT - Self::OVERVIEW - 4.0;
+
+    /// The whole song, marking the stretch `mark` (the zoomed one).
+    fn whole(report: &Report, playhead: Option<f64>, mark: Option<(f64, f64)>) -> Timeline<'_> {
+        Timeline {
+            report,
+            playhead,
+            from: 0.0,
+            to: report.duration.max(1e-3),
+            zoomed: false,
+            mark,
+        }
+    }
 }
 
 impl canvas::Program<Message> for Timeline<'_> {
@@ -875,10 +942,8 @@ impl canvas::Program<Message> for Timeline<'_> {
                 return None;
             }
             let share = (point.x - Self::TITLES) / (bounds.width - Self::TITLES).max(1.0);
-            return Some(
-                Action::publish(Message::Seek(f64::from(share) * self.report.duration))
-                    .and_capture(),
-            );
+            let seconds = self.from + f64::from(share) * (self.to - self.from);
+            return Some(Action::publish(Message::Seek(seconds)).and_capture());
         }
         None
     }
@@ -899,9 +964,15 @@ impl canvas::Program<Message> for Timeline<'_> {
             Color::from_rgb(0.07, 0.07, 0.09),
         );
         let width = (bounds.width - Self::TITLES).max(1.0);
-        let duration = report.duration.max(1e-3);
-        let x = |seconds: f64| Self::TITLES + (seconds / duration) as f32 * width;
-        let title = |frame: &mut Frame, content: &str, top: f32, height: f32| {
+        let span = (self.to - self.from).max(1e-3);
+        let x = |seconds: f64| Self::TITLES + ((seconds - self.from) / span) as f32 * width;
+        // (The titles are drawn last, over a column of their own: zoomed in, what is before the
+        // stretch would be under them.)
+        let titles: std::cell::RefCell<Vec<(String, f32, f32)>> = Default::default();
+        let title = |_: &mut Frame, content: &str, top: f32, height: f32| {
+            titles.borrow_mut().push((content.to_owned(), top, height));
+        };
+        let draw_title = |frame: &mut Frame, content: &str, top: f32, height: f32| {
             frame.fill_text(Text {
                 content: content.to_owned(),
                 position: Point::new(6.0, top + (height - 11.0) / 2.0),
@@ -970,6 +1041,13 @@ impl canvas::Program<Message> for Timeline<'_> {
         let top = waveform + Self::WAVEFORM + 2.0;
         for (index, &beat) in report.beats.iter().enumerate() {
             let from_downbeat = report.number(index);
+            if self.zoomed && from_downbeat.rem_euclid(4) != 0 {
+                frame.fill_rectangle(
+                    Point::new(x(beat), top + 7.0),
+                    Size::new(1.0, Self::BARS - 7.0),
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.2),
+                );
+            }
             if from_downbeat.rem_euclid(4) == 0 {
                 let phrase = from_downbeat.rem_euclid(64) == 0;
                 let at = x(beat);
@@ -1039,9 +1117,13 @@ impl canvas::Program<Message> for Timeline<'_> {
 
         // The library's overview (`overview.rs`): its steps over the whole length.
         let top = top + Self::MOMENTS + 4.0;
-        let steps = report.overview.len().max(1) as f32;
+        let steps = if self.zoomed {
+            0.0
+        } else {
+            report.overview.len().max(1) as f32
+        };
         let step = width / steps;
-        for (index, level) in report.overview.iter().enumerate() {
+        for (index, level) in report.overview.iter().enumerate().take(steps as usize) {
             let from = Self::TITLES + index as f32 * step;
             // (The bands on top of each other, from the middle.)
             let mut height = 0.0;
@@ -1055,7 +1137,23 @@ impl canvas::Program<Message> for Timeline<'_> {
                 height += part;
             }
         }
-        title(&mut frame, "Overview", top, Self::OVERVIEW);
+        if !self.zoomed {
+            title(&mut frame, "Overview", top, Self::OVERVIEW);
+        }
+
+        // The zoomed stretch, framed.
+        if let Some((from, to)) = self.mark {
+            let (left, right) = (x(from), x(to));
+            frame.stroke(
+                &Path::rectangle(
+                    Point::new(left, 1.0),
+                    Size::new((right - left).max(2.0), bounds.height - 2.0),
+                ),
+                Stroke::default()
+                    .with_width(1.5)
+                    .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.6)),
+            );
+        }
 
         if let Some(seconds) = self.playhead {
             let at = x(seconds);
@@ -1063,6 +1161,15 @@ impl canvas::Program<Message> for Timeline<'_> {
                 &Path::line(Point::new(at, 0.0), Point::new(at, bounds.height)),
                 Stroke::default().with_width(2.0).with_color(Color::WHITE),
             );
+        }
+        // The titles' column over what may be under it.
+        frame.fill_rectangle(
+            Point::ORIGIN,
+            Size::new(Self::TITLES - 1.0, bounds.height),
+            Color::from_rgb(0.07, 0.07, 0.09),
+        );
+        for (content, top, height) in titles.take() {
+            draw_title(&mut frame, &content, top, height);
         }
         frame.fill_rectangle(
             Point::new(Self::TITLES - 1.0, 0.0),

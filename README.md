@@ -42,7 +42,8 @@ With the Nix toolchain, `rten-gemm` (under Beat This!) needs the patch in `vendo
   (mix in, breakdowns, drops, mix out), the bars, the parts (intro, groove, build-up, drop,
   breakdown, outro), the moments (drop-outs: the kick and bass pulled, all or partly, for half
   a beat to two bars; ratchets: rolls of kick hits) and the library's overview, a list of the
-  moments with their times (to jump to or copy), the playhead's time to copy, how long each analysis took and what failed.
+  moments with their times (to jump to or copy), the playhead's time to copy, and the same
+  timeline zoomed in (4 to 32 bars around the playhead, following it while the song plays), how long each analysis took and what failed.
   It plays the song (`dj-audio-playback`); a click on the timeline moves there.
 - `dj-audio-inspector mcp`: an MCP server on stdio, on the same library, with the tools
   `import_song`, `list_songs`, `get_song` (`with_beats`, `with_levels`), `analyze_song` and
