@@ -18,8 +18,9 @@ use std::path::Path;
 use crate::structure::State;
 use crate::waveform::{self, COLUMNS_PER_SECOND, Split};
 
-/// The bars a mix out leaves at least before the end of the track ([`mix_out`]).
-pub const MIN_MIX_OUT_BARS: usize = 16;
+/// The bars a mix out on a phrase should leave before the end of the track ([`mix_out`]):
+/// if the phrase after the last drop-out leaves fewer, it is on the bar after it.
+pub const MIN_MIX_OUT_BARS: usize = 8;
 
 /// Where the low band ends for the events: below it the kick and the bass.
 pub const LOW_MID_HZ: u32 = 150;
@@ -251,12 +252,11 @@ fn drop_outs(beats: &[f64], low: &[f32], loud: f32) -> Vec<Event> {
     events
 }
 
-/// The mix out (seconds) moved after the last drop-out of `events`: a mix out should not cut
-/// one off. `found` is the structure's; `beats` the track's, bars counted from
-/// `first_downbeat`. The drop-outs in the last `min_bars` bars belong to the ending and are
-/// left out. It goes to the first eight-bar phrase after the last of the others, else the first
-/// bar after it, within `min_bars` before the end. A `found` that is later stays, unless it is
-/// in a drop-out. Without drop-outs (before the last bars) it is `found`.
+/// The mix out (seconds) after the last drop-out of `events`: a mix out should never cut one
+/// off, nor start in one. `found` is the structure's; `beats` the track's, bars counted from
+/// `first_downbeat`. It goes to the first eight-bar phrase after the last drop-out has ended
+/// if that leaves `min_bars` bars before the end of the track, else to the first bar after it.
+/// A `found` that is later stays, unless it is in a drop-out. Without drop-outs it is `found`.
 pub fn mix_out(
     found: f64,
     events: &[Event],
@@ -264,33 +264,33 @@ pub fn mix_out(
     first_downbeat: usize,
     min_bars: usize,
 ) -> f64 {
-    if beats.is_empty() {
-        return found;
-    }
-    // The latest beat that leaves `min_bars` bars, on a bar.
-    let latest = beats.len().saturating_sub(min_bars * 4 + 1);
-    let latest = latest.saturating_sub((latest + 4 - first_downbeat % 4) % 4);
     let drop_outs: Vec<&Event> = events.iter().filter(|e| e.kind == Kind::DropOut).collect();
+    let in_drop_out = |at: f64| drop_outs.iter().any(|e| e.start - 0.01 <= at && at < e.end);
     let Some(last) = drop_outs
         .iter()
         .map(|event| event.end)
-        .filter(|&end| end <= beats[latest] + 0.01)
         .max_by(f64::total_cmp)
     else {
         return found;
     };
-    let first_after = beats.partition_point(|&beat| beat < last - 0.01);
+    if beats.is_empty() || (found >= last && !in_drop_out(found)) {
+        return found;
+    }
+    // The first beat after the last drop-out, and the latest phrase start that leaves
+    // `min_bars` bars.
+    let first_after = beats
+        .partition_point(|&beat| beat < last - 0.01)
+        .min(beats.len() - 1);
+    let leaves = |beat: usize| beats.len() - beat > min_bars * 4;
     let on = |every: usize| {
-        (first_after..=latest)
+        (first_after..beats.len())
             .find(|&beat| beat >= first_downbeat && (beat - first_downbeat).is_multiple_of(every))
     };
-    let moved = beats[on(32).or_else(|| on(4)).unwrap_or(latest)];
-    let in_drop_out = |at: f64| drop_outs.iter().any(|e| e.start <= at && at < e.end);
-    if found > moved && found <= beats[latest] + 0.01 && !in_drop_out(found) {
-        found
-    } else {
-        moved
-    }
+    let beat = on(32)
+        .filter(|&beat| leaves(beat))
+        .or_else(|| on(4))
+        .unwrap_or(first_after);
+    beats[beat]
 }
 
 /// The kick hits in `low`: columns where it rises sharply to a loud level.
@@ -511,7 +511,7 @@ mod tests {
     }
 
     #[test]
-    fn the_mix_out_comes_after_the_last_drop_out_and_leaves_some_bars() {
+    fn the_mix_out_starts_only_after_the_last_drop_out_has_ended() {
         // 64 bars at 120 BPM (a beat is 0.5 s, a bar 2 s, a phrase of eight bars 16 s).
         let beats: Vec<f64> = (0..256).map(|beat| beat as f64 * 0.5).collect();
         let drop_out = |start: f64, end: f64| Event {
@@ -523,22 +523,16 @@ mod tests {
             depth: 0.0,
             kick_kept: false,
         };
-        // The structure's mix out at 64 s (bar 32), a drop-out ending at 70 s: the next phrase,
-        // bar 40 (80 s).
-        let events = [drop_out(68.0, 70.0)];
-        assert_eq!(mix_out(64.0, &events, &beats, 0, 16), 80.0);
-        // One in the last sixteen bars (after 94 s) belongs to the ending: the one before it
-        // counts. And a mix out of the structure's in a drop-out is moved too.
-        let events = [drop_out(68.0, 70.0), drop_out(98.0, 100.0)];
-        assert_eq!(mix_out(64.0, &events, &beats, 0, 16), 80.0);
-        let events = [drop_out(40.0, 42.0), drop_out(88.0, 92.0)];
-        assert_eq!(
-            mix_out(90.0, &events, &beats, 0, 16),
-            92.0,
-            "the bar after it"
-        );
-        // A structure's mix out after the drop-out stays; no drop-outs: it stays.
-        assert_eq!(mix_out(90.0, &[drop_out(68.0, 70.0)], &beats, 0, 16), 90.0);
-        assert_eq!(mix_out(64.0, &[], &beats, 0, 16), 64.0);
+        // The structure's mix out at 64 s, a drop-out ending at 70 s: the next phrase (80 s).
+        assert_eq!(mix_out(64.0, &[drop_out(68.0, 70.0)], &beats, 0, 8), 80.0);
+        // One ending at 106 s: the phrase after it (112 s) leaves eight bars, not more: the
+        // bar after it (106 s is a bar), still after the drop-out.
+        let events = [drop_out(68.0, 70.0), drop_out(104.0, 106.0)];
+        assert_eq!(mix_out(64.0, &events, &beats, 0, 8), 106.0);
+        // The structure's mix out where a drop-out starts: after it, on the next phrase.
+        assert_eq!(mix_out(90.0, &[drop_out(90.0, 91.0)], &beats, 0, 8), 96.0);
+        // One after every drop-out stays; without drop-outs it stays.
+        assert_eq!(mix_out(90.0, &[drop_out(68.0, 70.0)], &beats, 0, 8), 90.0);
+        assert_eq!(mix_out(64.0, &[], &beats, 0, 8), 64.0);
     }
 }

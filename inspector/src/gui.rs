@@ -690,9 +690,8 @@ fn facts(report: &Report) -> Element<'_, Message> {
     ) {
         content = content.push(
             text(format!(
-                "Mix out at {}: after the last drop-out, leaving at least {} bars (the structure had it at {})",
+                "Mix out at {}: after the last drop-out has ended (the structure had it at {})",
                 stamp(now.seconds),
-                dj_audio_analysis::events::MIN_MIX_OUT_BARS,
                 stamp(was)
             ))
             .size(11)
