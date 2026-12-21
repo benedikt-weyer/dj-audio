@@ -40,8 +40,9 @@ With the Nix toolchain, `rten-gemm` (under Beat This!) needs the patch in `vendo
   (1 to 20) and vocals with Essentia's features, the beats and the first downbeat, a timeline
   with the waveform (each beat's low, mid and high level, as Open DJ Lighting draws it), the cues
   (mix in, breakdowns, drops, mix out), the bars, the parts (intro, groove, build-up, drop,
-  breakdown, outro), the moments (drop-outs: the kick pulled for a beat to two bars; ratchets:
-  rolls of kick hits) and the library's overview, how long each analysis took and what failed.
+  breakdown, outro), the moments (drop-outs: the kick and bass pulled, all or partly, for half
+  a beat to two bars; ratchets: rolls of kick hits) and the library's overview, a list of the
+  moments with their times (to jump to or copy), the playhead's time to copy, how long each analysis took and what failed.
   It plays the song (`dj-audio-playback`); a click on the timeline moves there.
 - `dj-audio-inspector mcp`: an MCP server on stdio, on the same library, with the tools
   `import_song`, `list_songs`, `get_song` (`with_beats`, `with_levels`), `analyze_song` and

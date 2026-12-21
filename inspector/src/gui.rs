@@ -65,6 +65,8 @@ enum Message {
     Seek(f64),
     Tick,
     Played(Box<Status>),
+    /// Put this on the clipboard.
+    Copy(String),
     ScreenshotDue,
     Screenshot(iced::window::Screenshot),
 }
@@ -80,6 +82,8 @@ struct App {
     loaded: Option<String>,
     status: Status,
     error: Option<String>,
+    /// Where the playhead is (or was last put, when nothing plays), in seconds.
+    cursor: f64,
     /// Where to save a picture of the window, until it is taken.
     screenshot: Option<PathBuf>,
 }
@@ -95,6 +99,7 @@ impl App {
             loaded: None,
             status: Status::default(),
             error: None,
+            cursor: 0.0,
             screenshot: std::env::var_os("DJ_AUDIO_INSPECTOR_SCREENSHOT").map(PathBuf::from),
         };
         let mut app = app;
@@ -201,7 +206,12 @@ impl App {
                 }
             }
             Message::Reload => self.library.reload(),
-            Message::Select(id) => self.picked = Some(id),
+            Message::Select(id) => {
+                if self.picked.as_ref() != Some(&id) {
+                    self.cursor = 0.0;
+                }
+                self.picked = Some(id);
+            }
             Message::Analyze(id) => {
                 if !self.waiting.contains(&id) {
                     self.waiting.push(id);
@@ -262,7 +272,9 @@ impl App {
                     Message::Played(Box::new(status))
                 });
             }
+            Message::Copy(text) => return iced::clipboard::write(text),
             Message::Seek(seconds) => {
+                self.cursor = seconds;
                 let Some(song) = self.picked_song().cloned() else {
                     return Task::none();
                 };
@@ -303,6 +315,13 @@ impl App {
                         Err(error) => eprintln!("dj-audio-inspector: {}: {error}", path.display()),
                     }
                 }
+            }
+            Message::Played(status) if self.loaded.is_some() && status.state != State::Stopped => {
+                if let Some(error) = &status.error {
+                    self.error = Some(format!("it can't be played: {}", error.detail));
+                }
+                self.cursor = status.position.as_secs_f64();
+                self.status = *status;
             }
             Message::Played(status) => {
                 if let Some(error) = &status.error {
@@ -484,6 +503,22 @@ impl App {
                     .color(danger()),
             );
         }
+        // Where the playhead is, to copy for referencing.
+        let at = stamp(self.cursor);
+        content = content.push(
+            row![
+                text("Playhead").size(12).color(muted()),
+                text(at.clone()).size(16).font(iced::Font::MONOSPACE),
+                button(text("Copy").size(12))
+                    .style(button::secondary)
+                    .on_press(Message::Copy(at)),
+                text("(click the timeline to move it; a moment's time below jumps there)")
+                    .size(11)
+                    .color(muted()),
+            ]
+            .spacing(8)
+            .align_y(iced::Center),
+        );
         let Some(report) = &song.report else {
             return content.into();
         };
@@ -498,6 +533,7 @@ impl App {
         );
         content = content.push(legend());
         content = content.push(row![timings(report), notes(report)].spacing(16));
+        content = content.push(moments(report));
         content.into()
     }
 }
@@ -525,6 +561,72 @@ fn card<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
             ..container::Style::default()
         })
         .into()
+}
+
+/// A time to refer to: m:ss.cc.
+fn stamp(seconds: f64) -> String {
+    let hundredths = (seconds.max(0.0) * 100.0).round() as u64;
+    format!(
+        "{}:{:02}.{:02}",
+        hundredths / 6000,
+        hundredths / 100 % 60,
+        hundredths % 100
+    )
+}
+
+/// The drop-outs and ratchets, each with its time (a click jumps there, Copy copies it), how
+/// long it is and how deep (a drop-out: how much of the low end is left) or how fast (a
+/// ratchet: its hits a beat).
+fn moments(report: &Report) -> Element<'_, Message> {
+    let dropouts = report
+        .moments
+        .iter()
+        .filter(|m| m.kind == "Drop-out")
+        .count();
+    let mut list = column![
+        text(format!(
+            "Moments: {} drop-outs, {} ratchets",
+            dropouts,
+            report.moments.len() - dropouts
+        ))
+        .size(14)
+    ]
+    .spacing(2);
+    for moment in &report.moments {
+        let at = stamp(moment.start);
+        let beats = if moment.beats == 1.0 {
+            "1 beat".to_owned()
+        } else {
+            format!("{} beats", moment.beats)
+        };
+        let what = if moment.kind == "Ratchet" {
+            format!("Ratchet · {beats} · {} hits a beat", moment.hits_per_beat)
+        } else if moment.depth < 0.1 {
+            format!("Drop-out · {beats} · all of the low end")
+        } else {
+            format!(
+                "Partial drop-out · {beats} · {:.0} % of the low end left",
+                moment.depth * 100.0
+            )
+        };
+        list = list.push(
+            row![
+                button(text(at.clone()).size(12).font(iced::Font::MONOSPACE))
+                    .style(button::text)
+                    .on_press(Message::Seek(moment.start)),
+                text(what)
+                    .size(12)
+                    .color(moment_color(&moment.kind))
+                    .width(Fill),
+                button(text("Copy").size(11))
+                    .style(button::text)
+                    .on_press(Message::Copy(at)),
+            ]
+            .spacing(8)
+            .align_y(iced::Center),
+        );
+    }
+    card(list)
 }
 
 /// mm:ss.
@@ -868,15 +970,23 @@ impl canvas::Program<Message> for Timeline<'_> {
             let color = moment_color(kind);
             for moment in report.moments.iter().filter(|m| m.kind == kind) {
                 let (from, to) = (x(moment.start), x(moment.end).max(x(moment.start) + 3.0));
+                // (A partial drop-out paler: the more of the low end is left, the paler.)
+                let strength = 1.0 - moment.depth.clamp(0.0, 0.8);
                 frame.fill_rectangle(
                     Point::new(from, waveform),
                     Size::new(to - from, Self::WAVEFORM),
-                    Color { a: 0.25, ..color },
+                    Color {
+                        a: 0.3 * strength,
+                        ..color
+                    },
                 );
                 frame.fill_rectangle(
                     Point::new(from, row_top),
                     Size::new(to - from, Self::MOMENT_ROW),
-                    color,
+                    Color {
+                        a: strength,
+                        ..color
+                    },
                 );
             }
             let name = if kind == "Ratchet" {

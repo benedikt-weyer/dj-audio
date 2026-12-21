@@ -1,8 +1,9 @@
 //! Short moments in a track's full parts, from its low band (below 150 Hz: the kick and the
 //! bass) on its beats:
 //!
-//! - a **drop-out** (pull-out): the kick and bass pulled for a moment, one beat to two bars,
-//!   and back (a longer gap is a breakdown, which [`structure`](crate::structure) finds);
+//! - a **drop-out** (pull-out): the kick and bass pulled for a moment, half a beat to two bars,
+//!   and back (a longer gap is a breakdown, which [`structure`](crate::structure) finds); all of
+//!   the low end, or part of it (a partial drop-out: its `depth` says how much is left);
 //! - a **ratchet** (ratcheting): a roll of kick hits, three or more a beat and at least two
 //!   more than the track has a beat in its full parts (so that a rolling bassline, a hit
 //!   between the kicks, is not one).
@@ -13,20 +14,23 @@
 
 use std::path::Path;
 
+use crate::structure::State;
 use crate::waveform::{self, COLUMNS_PER_SECOND, Split};
 
 /// Where the low band ends for the events: below it the kick and the bass.
 pub const LOW_MID_HZ: u32 = 150;
 /// The longest drop-out, in beats (two bars): longer is a breakdown.
 pub const MAX_DROP_OUT_BEATS: usize = 8;
-/// A beat is out when its low band is this much below its surroundings (about −10 dB).
-const OUT_SHARE: f32 = 0.32;
+/// A half beat is out when its low band is at most this share of its surroundings (about
+/// −5 dB): partly pulled, or all.
+const OUT_SHARE: f32 = 0.55;
 /// ...and loud again around it at this much of them.
-const BACK_SHARE: f32 = 0.6;
+const BACK_SHARE: f32 = 0.7;
 /// The beats around a moment that say how loud it is there (each way).
 const AROUND: usize = 16;
-/// The beats before and after a drop-out that must be full.
-const FULL_AROUND: usize = 4;
+/// The half beats before and after a drop-out that must be full: half a beat (a stutter, half
+/// a beat pulled in beat after beat, is one drop-out a beat).
+const FULL_AROUND: usize = 1;
 /// A part is full where its low band is at least this share of the track's loud beats.
 const FULL_SHARE: f32 = 0.5;
 /// A kick hit is where the low band rises this much (dB) within 30 ms...
@@ -57,14 +61,22 @@ pub struct Event {
     /// Seconds.
     pub start: f64,
     pub end: f64,
-    /// Its length in beats.
-    pub beats: usize,
+    /// Its length in beats (a drop-out's in halves).
+    pub beats: f64,
     /// For a ratchet, the kick hits a beat (the median of its beats); 0 for a drop-out.
     pub hits_per_beat: u32,
+    /// For a drop-out, how much of the low band is left in it against its surroundings: 0 all
+    /// gone, 0.55 the most a partial one has. 0 for a ratchet.
+    pub depth: f32,
 }
 
-/// The events of the audio file at `path`, on its `beats` (seconds).
-pub fn analyze_file(path: &Path, beats: &[f64]) -> Result<Vec<Event>, String> {
+/// The events of the audio file at `path`, on its `beats` (seconds), in its full parts: not in
+/// the breaks and quiet parts of `sections` (the structure's; empty: anywhere).
+pub fn analyze_file(
+    path: &Path,
+    beats: &[f64],
+    sections: &[(f64, f64, State)],
+) -> Result<Vec<Event>, String> {
     let split = Split {
         low_mid_hz: LOW_MID_HZ,
         mid_high_hz: waveform::DEFAULT_MID_HIGH_HZ,
@@ -73,12 +85,13 @@ pub fn analyze_file(path: &Path, beats: &[f64]) -> Result<Vec<Event>, String> {
         waveform::AnalyzeError::NotFound => format!("there is no file {}", path.display()),
         waveform::AnalyzeError::Failed(error) => error,
     })?;
-    Ok(find(beats, &peaks.columns))
+    Ok(find(beats, &peaks.columns, sections))
 }
 
 /// The events on `beats` (seconds) in `columns`: the waveform's peaks, 100 a second, the low
-/// band first and split at [`LOW_MID_HZ`].
-pub fn find(beats: &[f64], columns: &[[f32; 3]]) -> Vec<Event> {
+/// band first and split at [`LOW_MID_HZ`]; none in the breaks and quiet parts of `sections`
+/// (the structure's; empty, or without a full part: anywhere).
+pub fn find(beats: &[f64], columns: &[[f32; 3]], sections: &[(f64, f64, State)]) -> Vec<Event> {
     if beats.len() < 2 * AROUND || columns.is_empty() {
         return Vec::new();
     }
@@ -98,8 +111,20 @@ pub fn find(beats: &[f64], columns: &[[f32; 3]]) -> Vec<Event> {
         })
         .collect();
 
-    let mut events = drop_outs(beats, &levels, &around, loud);
+    let mut events = drop_outs(beats, &low, loud);
     events.extend(ratchets(beats, &spans, &low, &levels, loud));
+    let _ = around;
+    // (Not in a break: a gap there is the break's. Only where the track has full parts: in one
+    // that has none, its "breaks" are what it has.)
+    let has_full = sections.iter().any(|section| section.2 == State::Full);
+    let in_break = |event: &Event| {
+        let middle = (event.start + event.end) / 2.0;
+        has_full
+            && sections.iter().any(|&(start, end, state)| {
+                start <= middle && middle < end && matches!(state, State::Break | State::Quiet)
+            })
+    };
+    events.retain(|event| !in_break(event));
     events.sort_by(|a, b| a.start.total_cmp(&b.start));
     events
 }
@@ -133,33 +158,72 @@ fn percentile(values: &[f32], share: f32) -> f32 {
     sorted[((sorted.len() - 1) as f32 * share).round() as usize]
 }
 
-/// Runs of beats far below their surroundings in a full part, one beat to two bars long, with
-/// full beats before and after.
-fn drop_outs(beats: &[f64], levels: &[f32], around: &[f32], loud: f32) -> Vec<Event> {
-    let full = |beat: usize| around[beat] >= FULL_SHARE * loud;
-    let out = |beat: usize| full(beat) && levels[beat] < OUT_SHARE * around[beat];
-    let back = |beat: usize| levels[beat] >= BACK_SHARE * around[beat] && full(beat);
+/// Runs of half beats below their surroundings in a full part, half a beat to two bars long,
+/// with a full half beat before and after.
+fn drop_outs(beats: &[f64], low: &[f32], loud: f32) -> Vec<Event> {
+    // The half beats: where each starts, and its level (the mean of its low band).
+    let mut starts: Vec<f64> = Vec::with_capacity(beats.len() * 2);
+    for (index, &beat) in beats.iter().enumerate() {
+        let next = beats
+            .get(index + 1)
+            .copied()
+            .unwrap_or(beat + (beat - beats[index.saturating_sub(1)]).max(0.01));
+        starts.push(beat);
+        starts.push((beat + next) / 2.0);
+    }
+    let end_of = |half: usize| {
+        starts
+            .get(half + 1)
+            .copied()
+            .unwrap_or(starts[half] + (starts[half] - starts[half.saturating_sub(1)]))
+    };
+    let spans = spans(&starts, low.len());
+    let levels: Vec<f32> = spans
+        .iter()
+        .map(|&(from, to)| low[from..to].iter().sum::<f32>() / (to - from).max(1) as f32)
+        .collect();
+    // (Against the halves in the same place of their beats: the first half has the kick, the
+    // second its tail and the bass.)
+    let around: Vec<f32> = (0..levels.len())
+        .map(|half| {
+            let from = half.saturating_sub(2 * AROUND);
+            let to = (half + 2 * AROUND + 1).min(levels.len());
+            let same: Vec<f32> = (from..to)
+                .filter(|other| other % 2 == half % 2)
+                .map(|other| levels[other])
+                .collect();
+            percentile(&same, 0.75)
+        })
+        .collect();
+    // (A part is full by its beats' first halves.)
+    let full = |half: usize| around[half - half % 2] >= FULL_SHARE * loud;
+    let out = |half: usize| full(half) && levels[half] <= OUT_SHARE * around[half];
+    let back = |half: usize| full(half) && levels[half] >= BACK_SHARE * around[half];
     let mut events = Vec::new();
-    let mut beat = 0;
-    while beat < levels.len() {
-        if !out(beat) {
-            beat += 1;
+    let mut half = 0;
+    while half < levels.len() {
+        if !out(half) {
+            half += 1;
             continue;
         }
-        let start = beat;
-        while beat < levels.len() && out(beat) {
-            beat += 1;
+        let start = half;
+        while half < levels.len() && out(half) {
+            half += 1;
         }
-        let length = beat - start;
+        let length = half - start;
         let before = start >= FULL_AROUND && (start - FULL_AROUND..start).all(back);
-        let after = beat + FULL_AROUND <= levels.len() && (beat..beat + FULL_AROUND).all(back);
-        if length <= MAX_DROP_OUT_BEATS && before && after {
+        let after = half + FULL_AROUND <= levels.len() && (half..half + FULL_AROUND).all(back);
+        if length <= 2 * MAX_DROP_OUT_BEATS && before && after {
+            let depth = (start..half)
+                .map(|h| levels[h] / around[h].max(1e-6))
+                .fold(f32::INFINITY, f32::min);
             events.push(Event {
                 kind: Kind::DropOut,
-                start: beats[start],
-                end: beats.get(beat).copied().unwrap_or(beats[beat - 1]),
-                beats: length,
+                start: starts[start],
+                end: end_of(half - 1),
+                beats: length as f64 / 2.0,
                 hits_per_beat: 0,
+                depth: depth.clamp(0.0, 1.0),
             });
         }
     }
@@ -229,8 +293,9 @@ fn ratchets(
             kind: Kind::Ratchet,
             start: beats[start],
             end: beats.get(beat).copied().unwrap_or(beats[beat - 1]),
-            beats: beat - start,
+            beats: (beat - start) as f64,
             hits_per_beat: per_beat[per_beat.len() / 2],
+            depth: 0.0,
         });
     }
     events
@@ -272,37 +337,79 @@ mod tests {
             40 | 80..=83 => 0,
             _ => 1,
         });
-        let events = find(&beats, &columns);
-        let drop_outs: Vec<(f64, usize)> = events
+        let events = find(&beats, &columns, &[]);
+        let drop_outs: Vec<(f64, f64)> = events
             .iter()
             .filter(|e| e.kind == Kind::DropOut)
             .map(|e| (e.start, e.beats))
             .collect();
-        assert_eq!(drop_outs, [(20.0, 1), (40.0, 4)]);
+        assert_eq!(drop_outs, [(20.0, 1.0), (40.0, 4.0)]);
         assert!(events.iter().all(|e| e.kind == Kind::DropOut), "{events:?}");
+        assert!(
+            events.iter().all(|e| e.depth < 0.1),
+            "all of it pulled: {events:?}"
+        );
+
+        // Not where the structure says the track has a break...
+        let sections = [(0.0, 30.0, State::Full), (30.0, 64.0, State::Break)];
+        let events = find(&beats, &columns, &sections);
+        assert_eq!(events.len(), 1, "{events:?}");
+        // ...unless it has no full part at all.
+        let sections = [(0.0, 30.0, State::Beat), (30.0, 64.0, State::Break)];
+        assert_eq!(find(&beats, &columns, &sections).len(), 2);
     }
 
     #[test]
     fn a_long_gap_is_a_breakdown_not_a_drop_out() {
         let (beats, columns) = track(32, |beat| if (40..56).contains(&beat) { 0 } else { 1 });
-        assert!(find(&beats, &columns).is_empty());
+        assert!(find(&beats, &columns, &[]).is_empty());
     }
 
     #[test]
     fn a_roll_of_kicks_is_a_ratchet_and_a_rolling_bass_is_not() {
         // Kicks on the beat, and a roll of four a beat over beats 60 to 63.
         let (beats, columns) = track(32, |beat| if (60..64).contains(&beat) { 4 } else { 1 });
-        let events = find(&beats, &columns);
+        let events = find(&beats, &columns, &[]);
         assert_eq!(events.len(), 1, "{events:?}");
         let ratchet = &events[0];
         assert_eq!(ratchet.kind, Kind::Ratchet);
         assert_eq!(
             (ratchet.start, ratchet.beats, ratchet.hits_per_beat),
-            (30.0, 4, 4)
+            (30.0, 4.0, 4)
         );
 
         // Two hits every beat throughout (a kick and a rolling bass): nothing.
         let (beats, columns) = track(32, |_| 2);
-        assert!(find(&beats, &columns).is_empty());
+        assert!(find(&beats, &columns, &[]).is_empty());
+    }
+
+    #[test]
+    fn half_a_beat_pulled_or_the_low_end_lowered_is_a_drop_out_too() {
+        // Kicks with a bass under them, the second half of beat 40 pulled, and beats 60 and 61
+        // at a third of their level (partly pulled).
+        let count = 32 * 4;
+        let beats: Vec<f64> = (0..count).map(|beat| beat as f64 * 0.5).collect();
+        let mut columns = vec![[0.0f32; 3]; count * 50];
+        for (at, column) in columns.iter_mut().enumerate() {
+            let (beat, within) = (at / 50, at % 50);
+            let mut level = (0.9 * (-(within as f32) / 6.0).exp()).max(0.4);
+            if beat == 40 && within >= 25 {
+                level = 0.01;
+            }
+            if beat == 60 || beat == 61 {
+                level *= 0.35;
+            }
+            column[0] = level;
+        }
+        let events = find(&beats, &columns, &[]);
+        let found: Vec<(f64, f64, bool)> = events
+            .iter()
+            .map(|e| (e.start, e.beats, e.depth < 0.1))
+            .collect();
+        assert_eq!(
+            found,
+            [(20.25, 0.5, true), (30.0, 2.0, false)],
+            "{events:?}"
+        );
     }
 }

@@ -16,6 +16,7 @@ pub enum Stage {
     Overview,
     Waveform,
     Structure,
+    Moments,
     Character,
 }
 
@@ -24,7 +25,8 @@ impl Stage {
         match self {
             Stage::Beats => "Beats and key",
             Stage::Overview => "Overview",
-            Stage::Waveform => "Waveform and moments",
+            Stage::Waveform => "Waveform",
+            Stage::Moments => "Drop-outs and ratchets",
             Stage::Structure => "Structure",
             Stage::Character => "Energy and vocals",
         }
@@ -77,9 +79,13 @@ pub struct Moment {
     pub kind: String,
     pub start: f64,
     pub end: f64,
-    pub beats: usize,
+    /// Its length in beats (a drop-out's in halves).
+    pub beats: f64,
     /// A ratchet's kick hits a beat (0 for a drop-out).
     pub hits_per_beat: u32,
+    /// How much of the low band a drop-out leaves (0: all of it pulled; up to 0.55: partly).
+    #[serde(default)]
+    pub depth: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -243,23 +249,15 @@ pub fn analyze(path: &Path, progress: &(dyn Fn(Stage, f32) + Sync)) -> Result<Re
         low_mid_hz: events::LOW_MID_HZ,
         mid_high_hz: 5_000,
     };
+    // (Kept for the moments, found once the structure says where the breaks are.)
+    let mut columns = Vec::new();
     match waveform::analyze_file(path, split) {
         Ok(peaks) => {
             if report.duration == 0.0 {
                 report.duration = peaks.duration_seconds;
             }
             report.levels = levels(&report.beats, &peaks.columns);
-            // (The moments from the same peaks: their low band is split the same.)
-            report.moments = events::find(&report.beats, &peaks.columns)
-                .into_iter()
-                .map(|event| Moment {
-                    kind: event.kind.name().to_owned(),
-                    start: event.start,
-                    end: event.end,
-                    beats: event.beats,
-                    hits_per_beat: event.hits_per_beat,
-                })
-                .collect();
+            columns = peaks.columns;
         }
         Err(error) => report.notes.push(format!("no waveform: {error:?}")),
     }
@@ -283,6 +281,23 @@ pub fn analyze(path: &Path, progress: &(dyn Fn(Stage, f32) + Sync)) -> Result<Re
             .collect();
         match structure::analyze(path, &grid) {
             Ok(found) => {
+                // The moments, from the waveform's peaks (their low band is split the same),
+                // not in the breaks.
+                let started = Instant::now();
+                report.moments = events::find(&report.beats, &columns, &found.sections)
+                    .into_iter()
+                    .map(|event| Moment {
+                        kind: event.kind.name().to_owned(),
+                        start: event.start,
+                        end: event.end,
+                        beats: event.beats,
+                        hits_per_beat: event.hits_per_beat,
+                        depth: event.depth,
+                    })
+                    .collect();
+                report
+                    .timings
+                    .push((Stage::Moments, started.elapsed().as_millis() as u64));
                 report.sections = found
                     .sections
                     .iter()
@@ -468,6 +483,7 @@ impl Report {
                 "end": (m.end * 100.0).round() / 100.0,
                 "beats": m.beats,
                 "hits_per_beat": (m.hits_per_beat > 0).then_some(m.hits_per_beat),
+                "left": (m.kind == "Drop-out").then(|| (f64::from(m.depth) * 100.0).round() / 100.0),
             })).collect::<Vec<_>>(),
             "sections": self.sections,
             "cues": self.cues,
