@@ -897,19 +897,13 @@ impl Timeline<'_> {
     /// The cues' names, on two lines.
     const CUES: f32 = 28.0;
     const WAVEFORM: f32 = 120.0;
-    const BARS: f32 = 10.0;
     const PARTS: f32 = 22.0;
     /// A row of moments of one kind (drop-outs, ratchets).
     const MOMENT_ROW: f32 = 14.0;
     const MOMENTS: f32 = 2.0 * Self::MOMENT_ROW + 2.0;
     const OVERVIEW: f32 = 40.0;
-    const HEIGHT: f32 = Self::CUES
-        + Self::WAVEFORM
-        + Self::BARS
-        + Self::PARTS
-        + Self::MOMENTS
-        + Self::OVERVIEW
-        + 14.0;
+    const HEIGHT: f32 =
+        Self::CUES + Self::WAVEFORM + Self::PARTS + Self::MOMENTS + Self::OVERVIEW + 14.0;
     /// Zoomed in, without the overview.
     const ZOOMED_HEIGHT: f32 = Self::HEIGHT - Self::OVERVIEW - 4.0;
 
@@ -1037,31 +1031,10 @@ impl canvas::Program<Message> for Timeline<'_> {
             );
         }
 
-        // The bars: a tick on every downbeat.
+        // (The beats, bars and phrases are lines through the graph, drawn last.)
         let top = waveform + Self::WAVEFORM + 2.0;
-        for (index, &beat) in report.beats.iter().enumerate() {
-            let from_downbeat = report.number(index);
-            if self.zoomed && from_downbeat.rem_euclid(4) != 0 {
-                frame.fill_rectangle(
-                    Point::new(x(beat), top + 7.0),
-                    Size::new(1.0, Self::BARS - 7.0),
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.2),
-                );
-            }
-            if from_downbeat.rem_euclid(4) == 0 {
-                let phrase = from_downbeat.rem_euclid(64) == 0;
-                let at = x(beat);
-                frame.fill_rectangle(
-                    Point::new(at, top + if phrase { 0.0 } else { 4.0 }),
-                    Size::new(1.0, if phrase { Self::BARS } else { Self::BARS - 4.0 }),
-                    Color::from_rgba(1.0, 1.0, 1.0, if phrase { 0.7 } else { 0.25 }),
-                );
-            }
-        }
-        title(&mut frame, "Bars", top, Self::BARS);
 
         // The parts, named where they fit.
-        let top = top + Self::BARS + 2.0;
         for (start, end, part) in report.parts() {
             let (from, to) = (x(start), x(end));
             frame.fill_rectangle(
@@ -1116,6 +1089,32 @@ impl canvas::Program<Message> for Timeline<'_> {
         }
 
         // The library's overview (`overview.rs`): its steps over the whole length.
+        // The beats, bars and phrases (sixteen bars): lines through the graph above the
+        // overview, each kind where its lines are far enough apart to be seen.
+        let grid_bottom = top + Self::MOMENTS;
+        let pixels_per_beat = width / (span as f32 / (60.0 / report.bpm.unwrap_or(128.0) as f32));
+        for (index, &beat) in report.beats.iter().enumerate() {
+            if beat < self.from || beat > self.to {
+                continue;
+            }
+            let number = report.number(index);
+            let (bar, phrase) = (number.rem_euclid(4) == 0, number.rem_euclid(64) == 0);
+            let alpha = if phrase && pixels_per_beat * 64.0 >= 6.0 {
+                0.45
+            } else if bar && pixels_per_beat * 4.0 >= 6.0 {
+                0.22
+            } else if pixels_per_beat >= 6.0 {
+                0.09
+            } else {
+                continue;
+            };
+            frame.fill_rectangle(
+                Point::new(x(beat), 0.0),
+                Size::new(1.0, grid_bottom),
+                Color::from_rgba(1.0, 1.0, 1.0, alpha),
+            );
+        }
+
         let top = top + Self::MOMENTS + 4.0;
         let steps = if self.zoomed {
             0.0
