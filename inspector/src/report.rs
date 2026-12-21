@@ -443,8 +443,102 @@ impl Report {
     /// The sections named by where they are: before the first full mix the intro, after the
     /// last the outro; between them the full mix is a drop, a break or a quiet part a breakdown,
     /// a beat that leads into a full mix a build-up, any other beat a groove. Runs of the same
-    /// are joined.
+    /// are joined. A breakdown whose mids and highs climb towards the drop (a riser, often
+    /// without a kick, so the structure calls it a break) ends where the climb starts: from there
+    /// to the drop it is a build-up ([`Report::rise`]).
     pub fn parts(&self) -> Vec<(f64, f64, Part)> {
+        let mut parts = self.plain_parts();
+        // Each stretch from a breakdown to the drop after it.
+        let mut index = 0;
+        while index < parts.len() {
+            if parts[index].2 != Part::Breakdown {
+                index += 1;
+                continue;
+            }
+            let Some(drop) = (index..parts.len()).find(|&i| parts[i].2 == Part::Drop) else {
+                break;
+            };
+            if (index..drop).any(|i| parts[i].2 == Part::Outro) {
+                break;
+            }
+            let (from, to) = (parts[index].0, parts[drop].0);
+            if let Some(at) = self.rise(from, to) {
+                parts.splice(
+                    index..drop,
+                    [(from, at, Part::Breakdown), (at, to, Part::BuildUp)],
+                );
+                index += 2;
+            } else {
+                index = drop;
+            }
+        }
+        parts
+    }
+
+    /// Where the mids and highs start to climb towards `to` in the stretch from `from` (a
+    /// breakdown to its drop), on a bar: if they rise, smoothed over four bars, by at least a
+    /// quarter of their range from their lowest point over at least four bars, at a fifth of
+    /// the way up; and some of the breakdown (two bars) is left before it.
+    pub fn rise(&self, from: f64, to: f64) -> Option<f64> {
+        let bar = 240.0 / self.bpm?;
+        let points: Vec<(f64, f64)> = self
+            .beats
+            .iter()
+            .zip(&self.levels)
+            .filter(|(beat, _)| **beat >= from && **beat < to)
+            .map(|(beat, level)| (*beat, f64::from(level[1]) + f64::from(level[2])))
+            .collect();
+        if points.len() < 8 || to - from < 8.0 * bar {
+            return None;
+        }
+        let window = 4.0 * bar;
+        let smooth: Vec<(f64, f64)> = points
+            .iter()
+            .map(|&(at, _)| {
+                let near: Vec<f64> = points
+                    .iter()
+                    .filter(|(other, _)| (other - at).abs() <= window / 2.0)
+                    .map(|(_, value)| *value)
+                    .collect();
+                (at, near.iter().sum::<f64>() / near.len() as f64)
+            })
+            .collect();
+        // The peak (in the last part, before a pause just before the drop) and the lowest
+        // point before it.
+        let peak = smooth
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.1.total_cmp(&b.1.1))?
+            .0;
+        let valley = smooth[..=peak]
+            .iter()
+            .enumerate()
+            .min_by(|a, b| a.1.1.total_cmp(&b.1.1))?
+            .0;
+        let (low, high) = (smooth[valley].1, smooth[peak].1);
+        if high - low < 0.25 * 510.0 || smooth[peak].0 - smooth[valley].0 < 4.0 * bar {
+            return None;
+        }
+        let start = smooth[valley..=peak]
+            .iter()
+            .find(|(_, value)| *value >= low + 0.2 * (high - low))?
+            .0;
+        // On the bar at or before it.
+        let on_bar = self
+            .beats
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(index, beat)| {
+                **beat <= start + 0.01
+                    && (*index as i64 - self.first_downbeat as i64).rem_euclid(4) == 0
+            })
+            .map_or(start, |(_, beat)| *beat);
+        (on_bar >= from + 2.0 * bar).then_some(on_bar)
+    }
+
+    /// The parts as the sections say, before build-ups are found in breakdowns.
+    fn plain_parts(&self) -> Vec<(f64, f64, Part)> {
         let full = |s: &Section| s.state == "Full";
         let first = self.sections.iter().position(full);
         let last = self.sections.iter().rposition(full);
@@ -567,6 +661,62 @@ mod tests {
         let levels = levels(&[0.0, 0.5], &columns);
         assert_eq!(levels[0], [255, 255, 255]);
         assert!(levels[1][0] < 40);
+    }
+
+    #[test]
+    fn a_breakdown_that_climbs_into_the_drop_ends_in_a_build_up() {
+        // 120 BPM (a bar 2 s): full to 32 s, a break to 96 s, full after it. In the break the
+        // mids and highs stay low to 56 s, then climb to the drop.
+        let beats: Vec<f64> = (0..256).map(|beat| beat as f64 * 0.5).collect();
+        let levels: Vec<[u8; 3]> = beats
+            .iter()
+            .map(|&at| {
+                let climb = ((at - 56.0) / 40.0).clamp(0.0, 1.0);
+                let level = (20.0 + 230.0 * climb) as u8;
+                if (32.0..96.0).contains(&at) {
+                    [5, level, level]
+                } else {
+                    [240, 220, 200]
+                }
+            })
+            .collect();
+        let section = |start: f64, end: f64, state: &str| Section {
+            start,
+            end,
+            state: state.to_owned(),
+        };
+        let report = Report {
+            beats,
+            levels,
+            bpm: Some(120.0),
+            sections: vec![
+                section(0.0, 32.0, "Full"),
+                section(32.0, 96.0, "Break"),
+                section(96.0, 128.0, "Full"),
+            ],
+            ..empty()
+        };
+        let parts: Vec<(f64, f64, Part)> = report.parts();
+        assert_eq!(parts.len(), 4, "{parts:?}");
+        assert_eq!(parts[1].2, Part::Breakdown);
+        assert_eq!(parts[2].2, Part::BuildUp);
+        let start = parts[2].0;
+        assert!(
+            (56.0..70.0).contains(&start),
+            "where the climb starts: {start}"
+        );
+        assert_eq!(start % 2.0, 0.0, "on a bar");
+
+        // A flat break stays a breakdown.
+        let flat = Report {
+            levels: report
+                .levels
+                .iter()
+                .map(|l| if l[0] == 5 { [5, 40, 40] } else { *l })
+                .collect(),
+            ..report
+        };
+        assert_eq!(flat.parts().len(), 3);
     }
 
     fn empty() -> Report {
