@@ -71,6 +71,10 @@ enum Message {
     Copy(String),
     /// How many bars the zoomed-in timeline shows.
     Zoom(u32),
+    /// The waveform per half beat (true) or per beat.
+    HalfBeats(bool),
+    /// Switch between them (the H key).
+    ToggleHalfBeats,
     ScreenshotDue,
     Screenshot(iced::window::Screenshot),
 }
@@ -90,6 +94,8 @@ struct App {
     cursor: f64,
     /// How many bars the zoomed-in timeline shows.
     zoom_bars: u32,
+    /// The waveform per half beat (else per beat).
+    half_beats: bool,
     /// Where to save a picture of the window, until it is taken.
     screenshot: Option<PathBuf>,
 }
@@ -107,6 +113,7 @@ impl App {
             error: None,
             cursor: 0.0,
             zoom_bars: 16,
+            half_beats: true,
             screenshot: std::env::var_os("DJ_AUDIO_INSPECTOR_SCREENSHOT").map(PathBuf::from),
         };
         let mut app = app;
@@ -117,9 +124,17 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
+        // Songs dropped on the window, and the H key (beats or half beats).
         let drops = iced::event::listen_with(|event, _, _| match event {
             Event::Window(iced::window::Event::FileDropped(_)) => {
                 Some(Message::Window(Box::new(event)))
+            }
+            Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Character(ref character),
+                modifiers,
+                ..
+            }) if character.as_str() == "h" && modifiers.is_empty() => {
+                Some(Message::ToggleHalfBeats)
             }
             _ => None,
         });
@@ -281,6 +296,8 @@ impl App {
             }
             Message::Copy(text) => return iced::clipboard::write(text),
             Message::Zoom(bars) => self.zoom_bars = bars,
+            Message::HalfBeats(half) => self.half_beats = half,
+            Message::ToggleHalfBeats => self.half_beats = !self.half_beats,
             Message::Seek(seconds) => {
                 self.cursor = seconds;
                 let Some(song) = self.picked_song().cloned() else {
@@ -542,9 +559,14 @@ impl App {
         content = content.push(facts(report));
         let zoomed = self.zoomed_stretch(report);
         content = content.push(
-            canvas_widget(Timeline::whole(report, self.playhead(), Some(zoomed)))
-                .width(Fill)
-                .height(Timeline::HEIGHT),
+            canvas_widget(Timeline::whole(
+                report,
+                self.playhead(),
+                Some(zoomed),
+                self.half_beats,
+            ))
+            .width(Fill)
+            .height(Timeline::HEIGHT),
         );
         let mut zoom = row![text("Zoomed in:").size(12).color(muted())]
             .spacing(6)
@@ -561,10 +583,24 @@ impl App {
             );
         }
         zoom = zoom.push(
-            text("(around the playhead; it follows it while the song plays)")
+            text("(follows the playhead)")
                 .size(11)
-                .color(muted()),
+                .color(muted())
+                .width(Fill),
         );
+        zoom = zoom.push(text("Waveform per").size(12).color(muted()));
+        for (half, name) in [(false, "beat"), (true, "half beat")] {
+            zoom = zoom.push(
+                button(text(name).size(11))
+                    .style(if self.half_beats == half {
+                        button::primary
+                    } else {
+                        button::secondary
+                    })
+                    .on_press(Message::HalfBeats(half)),
+            );
+        }
+        zoom = zoom.push(text("(H)").size(11).color(muted()));
         content = content.push(zoom);
         content = content.push(
             canvas_widget(Timeline {
@@ -574,6 +610,7 @@ impl App {
                 to: zoomed.1,
                 zoomed: true,
                 mark: None,
+                half_beats: self.half_beats,
             })
             .width(Fill)
             .height(Timeline::ZOOMED_HEIGHT),
@@ -890,6 +927,8 @@ struct Timeline<'a> {
     /// Zoomed in: every beat in the bars row, no overview. Else: the zoomed stretch marked.
     zoomed: bool,
     mark: Option<(f64, f64)>,
+    /// The waveform per half beat (else per beat).
+    half_beats: bool,
 }
 
 impl Timeline<'_> {
@@ -908,7 +947,12 @@ impl Timeline<'_> {
     const ZOOMED_HEIGHT: f32 = Self::HEIGHT - Self::OVERVIEW - 4.0;
 
     /// The whole song, marking the stretch `mark` (the zoomed one).
-    fn whole(report: &Report, playhead: Option<f64>, mark: Option<(f64, f64)>) -> Timeline<'_> {
+    fn whole(
+        report: &Report,
+        playhead: Option<f64>,
+        mark: Option<(f64, f64)>,
+        half_beats: bool,
+    ) -> Timeline<'_> {
         Timeline {
             report,
             playhead,
@@ -916,6 +960,7 @@ impl Timeline<'_> {
             to: report.duration.max(1e-3),
             zoomed: false,
             mark,
+            half_beats,
         }
     }
 }
@@ -1001,7 +1046,7 @@ impl canvas::Program<Message> for Timeline<'_> {
         let waveform = Self::CUES;
         let lane = Self::WAVEFORM / 3.0;
         // (Each half beat, if the report has them; else each beat.)
-        let (starts, columns) = if report.half_levels.is_empty() {
+        let (starts, columns) = if !self.half_beats || report.half_levels.is_empty() {
             (report.beats.clone(), &report.levels)
         } else {
             (report::halves(&report.beats), &report.half_levels)
