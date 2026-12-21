@@ -1,7 +1,8 @@
 //! Analysing tracks for DJ software, as Open Engine Lib and Open DJ Lighting do it:
 //!
 //! - [`beats`]: the beats and downbeats (Beat This!, a neural network, through `beat-this`) and
-//!   the key (libKeyFinder), from one decoding of the file (feature `beats-and-key`).
+//!   the key (libKeyFinder), from one decoding of the file (feature `beats-and-key`); and
+//!   a steadier grid without the holes and extra beats the network leaves (`regularize`).
 //! - [`structure`]: where the track's parts are on its beatgrid: mix in, breakdowns, drops,
 //!   mix out, from the levels of three bands per bar.
 //! - [`character`]: how energetic the track is and whether it has vocals, from Essentia's

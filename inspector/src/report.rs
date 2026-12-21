@@ -41,6 +41,18 @@ pub struct Report {
     pub sample_rate: u32,
     pub beats: Vec<f64>,
     pub downbeats: Vec<f64>,
+    /// How many beats were put in where the network found none, and how many it found too many
+    /// were taken out (`beats::regularize`).
+    #[serde(default)]
+    pub filled_beats: usize,
+    #[serde(default)]
+    pub removed_beats: usize,
+    /// Each beat's number, a bar starting at a multiple of four: counted from the first
+    /// downbeat, and where the kick and bass come back after a breakdown (two bars and more
+    /// without them) on a bar's first beat again (`numbers`). Empty: counted from the first
+    /// downbeat throughout.
+    #[serde(default)]
+    pub numbers: Vec<i64>,
     /// The index of the first beat that starts a bar (bars are counted from it).
     pub first_downbeat: usize,
     /// From the median gap between beats.
@@ -184,6 +196,9 @@ pub fn analyze(path: &Path, progress: &(dyn Fn(Stage, f32) + Sync)) -> Result<Re
         sample_rate: 0,
         beats: Vec::new(),
         downbeats: Vec::new(),
+        filled_beats: 0,
+        removed_beats: 0,
+        numbers: Vec::new(),
         first_downbeat: 0,
         bpm: None,
         key: None,
@@ -223,7 +238,18 @@ pub fn analyze(path: &Path, progress: &(dyn Fn(Stage, f32) + Sync)) -> Result<Re
                 })
                 .unwrap_or(0);
             report.bpm = bpm(&found.beats);
-            report.beats = found.beats;
+            // (The holes the network leaves in quiet parts filled, so that bars counted from
+            // the first downbeat stay on the bars after them: the structure's grid and cues.)
+            let (beats, added, removed) = beats::regularize(&found.beats);
+            report.filled_beats = added;
+            report.removed_beats = removed;
+            // (Where the first downbeat is in the beats filled.)
+            report.first_downbeat = found
+                .downbeats
+                .first()
+                .and_then(|first| beats.iter().position(|beat| (beat - first).abs() < 0.03))
+                .unwrap_or(0);
+            report.beats = beats;
             report.downbeats = found.downbeats;
         }
         Err(beats::Error::NotFound) => return Err(format!("there is no file {}", path.display())),
@@ -265,6 +291,7 @@ pub fn analyze(path: &Path, progress: &(dyn Fn(Stage, f32) + Sync)) -> Result<Re
                 report.duration = peaks.duration_seconds;
             }
             report.levels = levels(&report.beats, &peaks.columns);
+            report.numbers = numbers(&report.levels, report.first_downbeat);
             columns = peaks.columns;
         }
         Err(error) => report.notes.push(format!("no waveform: {error:?}")),
@@ -284,7 +311,7 @@ pub fn analyze(path: &Path, progress: &(dyn Fn(Stage, f32) + Sync)) -> Result<Re
             .enumerate()
             .map(|(index, &seconds)| structure::Beat {
                 seconds,
-                number: index as i64 - report.first_downbeat as i64,
+                number: report.number(index),
             })
             .collect();
         match structure::analyze(path, &grid) {
@@ -448,6 +475,28 @@ impl Report {
     /// to the drop it is a build-up ([`Report::rise`]).
     pub fn parts(&self) -> Vec<(f64, f64, Part)> {
         let mut parts = self.plain_parts();
+        // A full part shorter than eight bars with a drop after it (a moment of kick at the top
+        // of a build-up) is not a drop: it belongs to the build-up.
+        if let Some(bpm) = self.bpm {
+            let bar = 240.0 / bpm;
+            let count = parts.len();
+            for index in 0..count {
+                let (start, end, part) = parts[index];
+                let later_drop = parts[index + 1..].iter().any(|p| p.2 == Part::Drop);
+                if part == Part::Drop && end - start < 8.0 * bar - 0.01 && later_drop && index > 0 {
+                    parts[index].2 = Part::BuildUp;
+                }
+            }
+            // (Joined with its neighbours of the same kind.)
+            let mut joined: Vec<(f64, f64, Part)> = Vec::new();
+            for part in parts {
+                match joined.last_mut() {
+                    Some(last) if last.2 == part.2 => last.1 = part.1,
+                    _ => joined.push(part),
+                }
+            }
+            parts = joined;
+        }
         // Each stretch from a breakdown to the drop after it.
         let mut index = 0;
         while index < parts.len() {
@@ -529,10 +578,7 @@ impl Report {
             .iter()
             .enumerate()
             .rev()
-            .find(|(index, beat)| {
-                **beat <= start + 0.01
-                    && (*index as i64 - self.first_downbeat as i64).rem_euclid(4) == 0
-            })
+            .find(|(index, beat)| **beat <= start + 0.01 && self.number(*index).rem_euclid(4) == 0)
             .map_or(start, |(_, beat)| *beat);
         (on_bar >= from + 2.0 * bar).then_some(on_bar)
     }
@@ -562,6 +608,36 @@ impl Report {
     }
 }
 
+/// The beats' numbers (see [`Report::numbers`]) from their `levels`: one after the other from
+/// the first downbeat (number 0), but the first beat where the low band is full again after two
+/// bars and more without it (a breakdown's end: its drop) is a bar's first beat, the count
+/// moving on to the next multiple of four if it is not.
+pub fn numbers(levels: &[[u8; 3]], first_downbeat: usize) -> Vec<i64> {
+    const FULL: u8 = 128;
+    const EMPTY: u8 = 50;
+    let mut numbers = Vec::with_capacity(levels.len());
+    let mut number = -(first_downbeat as i64);
+    for (index, level) in levels.iter().enumerate() {
+        if index > 0 {
+            number += 1;
+        }
+        let comes_back = index >= 8
+            && index > first_downbeat
+            && level[0] >= FULL
+            && levels[index - 8..index]
+                .iter()
+                .all(|before| before[0] < EMPTY)
+            && levels[index..(index + 4).min(levels.len())]
+                .iter()
+                .all(|after| after[0] >= FULL);
+        if comes_back && number.rem_euclid(4) != 0 {
+            number += 4 - number.rem_euclid(4);
+        }
+        numbers.push(number);
+    }
+    numbers
+}
+
 /// The tempo from the median gap between beats.
 pub fn bpm(beats: &[f64]) -> Option<f64> {
     let mut gaps: Vec<f64> = beats.windows(2).map(|pair| pair[1] - pair[0]).collect();
@@ -574,6 +650,14 @@ pub fn bpm(beats: &[f64]) -> Option<f64> {
 }
 
 impl Report {
+    /// The number of the beat `index` (a bar starts at a multiple of four).
+    pub fn number(&self, index: usize) -> i64 {
+        self.numbers
+            .get(index)
+            .copied()
+            .unwrap_or(index as i64 - self.first_downbeat as i64)
+    }
+
     /// The numbers, without the long lists (beats, overview): what the MCP server says first.
     pub fn summary(&self) -> serde_json::Value {
         serde_json::json!({
@@ -584,6 +668,8 @@ impl Report {
             "key": self.key,
             "beats": self.beats.len(),
             "downbeats": self.downbeats.len(),
+            "filled_beats": self.filled_beats,
+            "removed_beats": self.removed_beats,
             "first_downbeat": self.beats.get(self.first_downbeat),
             "parts": self.parts().iter().map(|(start, end, part)| serde_json::json!({
                 "part": part.name(),
@@ -664,6 +750,26 @@ mod tests {
     }
 
     #[test]
+    fn where_the_kick_comes_back_after_a_breakdown_a_bar_starts() {
+        // Kick and bass for 7 beats from the first downbeat (beat 1), twelve beats without
+        // them, then back on beat 20: its count would be 19, a bar's fourth beat; it is 20.
+        let levels: Vec<[u8; 3]> = (0..40)
+            .map(|beat| {
+                if (8..20).contains(&beat) {
+                    [10, 100, 100]
+                } else {
+                    [240, 200, 200]
+                }
+            })
+            .collect();
+        let numbers = numbers(&levels, 1);
+        assert_eq!(numbers[0], -1);
+        assert_eq!(numbers[19], 18);
+        assert_eq!(numbers[20], 20, "a bar's first beat");
+        assert_eq!(numbers[21], 21);
+    }
+
+    #[test]
     fn a_breakdown_that_climbs_into_the_drop_ends_in_a_build_up() {
         // 120 BPM (a bar 2 s): full to 32 s, a break to 96 s, full after it. In the break the
         // mids and highs stay low to 56 s, then climb to the drop.
@@ -726,6 +832,9 @@ mod tests {
             sample_rate: 44_100,
             beats: Vec::new(),
             downbeats: Vec::new(),
+            filled_beats: 0,
+            removed_beats: 0,
+            numbers: Vec::new(),
             first_downbeat: 0,
             bpm: None,
             key: None,

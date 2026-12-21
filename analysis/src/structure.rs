@@ -53,6 +53,9 @@ const HIGH: (f64, f64) = (2500.0, 16000.0);
 /// Drops (and a beat-only intro before a drop without a breakdown) last at least this many
 /// bars.
 const MIN_SECTION: usize = 4;
+/// A breakdown's drop lasts at least this many bars: a shorter full part (a moment of kick at
+/// the top of a build-up, a teaser) is not its drop.
+const MIN_DROP: usize = 8;
 /// A breakdown lasts at least this many bars (an intro's can be short).
 const MIN_BREAKDOWN: usize = 4;
 /// ...with at least this many bars of a break or quiet in it.
@@ -362,7 +365,8 @@ fn smooth(states: &[State]) -> Vec<State> {
 }
 
 /// Runs of states as (first bar, end bar, state), edges on the grid from `anchor`: an
-/// eight-bar boundary at most two bars away, else the nearest four-bar step.
+/// eight-bar boundary at most two bars away, else the nearest four-bar step; but a breakdown's
+/// drop where it is, the grid counting from it on.
 fn sections(states: &[State], anchor: usize) -> Vec<(usize, usize, State)> {
     let states = smooth(states);
     let mut runs: Vec<(usize, usize, State)> = Vec::new();
@@ -374,8 +378,23 @@ fn sections(states: &[State], anchor: usize) -> Vec<(usize, usize, State)> {
         }
     }
     let count = states.len();
-    for run in runs.iter_mut().skip(1) {
-        let offset = run.0 as f64 - anchor as f64;
+    // Each start on the phrase grid (eight bars, else four) counted from `anchor`; but a full
+    // section after two bars and more without the full mix (a breakdown's drop) stays where it
+    // is, and the grid counts from it on: a breakdown need not last whole phrases.
+    let mut anchor = anchor;
+    for index in 1..runs.len() {
+        let (start, end, state) = runs[index];
+        let without_full: usize = runs[..index]
+            .iter()
+            .rev()
+            .take_while(|run| run.2 != State::Full)
+            .map(|run| run.1 - run.0)
+            .sum();
+        if state == State::Full && without_full >= 2 && end - start >= 4 {
+            anchor = start;
+            continue;
+        }
+        let offset = start as f64 - anchor as f64;
         let eight = (offset / 8.0).round() * 8.0;
         let snapped = anchor as f64
             + if (offset - eight).abs() <= 2.0 {
@@ -383,7 +402,7 @@ fn sections(states: &[State], anchor: usize) -> Vec<(usize, usize, State)> {
             } else {
                 (offset / 4.0).round() * 4.0
             };
-        run.0 = (snapped.max(0.0) as usize).min(count);
+        runs[index].0 = (snapped.max(0.0) as usize).min(count);
     }
     for i in 0..runs.len().saturating_sub(1) {
         runs[i].1 = runs[i + 1].0;
@@ -569,8 +588,7 @@ fn find(bars: &[Bar]) -> Found {
     let a = mix_in(&states, first_kick, bars.len());
     cues.push((A, a));
 
-    let is_drop =
-        |run: &(usize, usize, State)| run.2 == State::Full && run.1 - run.0 >= MIN_SECTION;
+    let is_drop = |run: &(usize, usize, State)| run.2 == State::Full && run.1 - run.0 >= MIN_DROP;
     // Breakdowns: a stretch of sections without the full mix, of at least eight bars with at
     // least four of a break in it (often a thinner beat leads into the break), followed by a
     // full section of at least eight bars, its drop. B is where its break starts.
@@ -676,6 +694,25 @@ mod tests {
     }
 
     #[test]
+    fn a_moment_of_kick_at_the_top_of_a_build_up_is_not_the_drop() {
+        // Drop, a breakdown, four bars of kick at the top of it (a teaser), four bars of break,
+        // the drop: it is the drop of the breakdown, not the teaser.
+        let full = bar(0.0, 0.0, 9.0);
+        let pause = bar(-20.0, -4.0, 0.0);
+        let mut bars: Vec<Bar> = std::iter::repeat_n(full, 16).collect();
+        bars.extend(std::iter::repeat_n(pause, 16));
+        bars.extend(std::iter::repeat_n(full, 4));
+        bars.extend(std::iter::repeat_n(pause, 4));
+        bars.extend(std::iter::repeat_n(full, 24));
+        for (i, bar) in bars.iter_mut().enumerate() {
+            bar.start = i as f64 * 2.0;
+            bar.end = bar.start + 2.0;
+        }
+        let found = only(find(&bars).cues, &[B, D]);
+        assert_eq!(found, [(B, 16.0 * 2.0), (D, 40.0 * 2.0)]);
+    }
+
+    #[test]
     fn a_house_track_gets_all_six() {
         // intro (beat), drop, breakdown, drop, breakdown, drop, outro (beat)
         let found = cues("KKFFBBFFBFFKK");
@@ -755,8 +792,10 @@ mod tests {
     }
 
     #[test]
-    fn a_drop_two_bars_off_an_eight_bar_boundary_is_moved_onto_it() {
-        // a breakdown from bar 33 that the smoothing ends two bars late, at bar 51 instead of 49
+    fn a_drop_starts_where_its_kick_comes_back_off_the_phrase_grid_too() {
+        // A breakdown from bar 33 whose kick comes back two bars after an eight-bar boundary,
+        // at bar 51: the drop is there (a breakdown need not last whole phrases), and the grid
+        // counts from it on.
         let mut bars = track("KKFFBBFFFF");
         for bar in &mut bars[48..50] {
             *bar = Bar {
@@ -765,7 +804,7 @@ mod tests {
                 ..*bar
             };
         }
-        assert_eq!(only(find(&bars).cues, &[D]), [(D, 48.0 * 2.0)]);
+        assert_eq!(only(find(&bars).cues, &[D]), [(D, 50.0 * 2.0)]);
     }
 
     #[test]

@@ -652,11 +652,20 @@ fn facts(report: &Report) -> Element<'_, Message> {
         fact("Length", clock(report.duration)),
         fact(
             "Beats",
-            format!(
-                "{} ({} downbeats)",
-                report.beats.len(),
-                report.downbeats.len()
-            )
+            if report.filled_beats + report.removed_beats > 0 {
+                format!(
+                    "{} ({} filled in, {} taken out)",
+                    report.beats.len(),
+                    report.filled_beats,
+                    report.removed_beats
+                )
+            } else {
+                format!(
+                    "{} ({} downbeats)",
+                    report.beats.len(),
+                    report.downbeats.len()
+                )
+            }
         ),
         fact(
             "First downbeat",
@@ -960,7 +969,7 @@ impl canvas::Program<Message> for Timeline<'_> {
         // The bars: a tick on every downbeat.
         let top = waveform + Self::WAVEFORM + 2.0;
         for (index, &beat) in report.beats.iter().enumerate() {
-            let from_downbeat = index as i64 - report.first_downbeat as i64;
+            let from_downbeat = report.number(index);
             if from_downbeat.rem_euclid(4) == 0 {
                 let phrase = from_downbeat.rem_euclid(64) == 0;
                 let at = x(beat);

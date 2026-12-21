@@ -209,9 +209,80 @@ pub fn analyze(_: &Path, _: &[PathBuf], _: &(dyn Fn(Stage, f32) + Sync)) -> Resu
     Err(Error::Unavailable)
 }
 
+/// `beats` (seconds) on a steadier grid: where two beats are closer than three quarters of a
+/// beat (the network hears a roll or a riser's fast hits as beats), only the one nearer to a
+/// beat after the one before stays; where two are more than one and a half beats apart (it
+/// hears none in a quiet part without a kick), the missing ones go in, evenly between them.
+/// Also how many went in and how many were taken out.
+pub fn regularize(beats: &[f64]) -> (Vec<f64>, usize, usize) {
+    let mut gaps: Vec<f64> = beats.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    if gaps.is_empty() {
+        return (beats.to_vec(), 0, 0);
+    }
+    gaps.sort_by(f64::total_cmp);
+    let beat = gaps[gaps.len() / 2];
+    if beat <= 0.0 {
+        return (beats.to_vec(), 0, 0);
+    }
+    // The extra ones out.
+    let mut kept: Vec<f64> = Vec::with_capacity(beats.len());
+    let mut removed = 0;
+    for &at in beats {
+        match kept.last().copied() {
+            Some(last) if at - last < 0.75 * beat => {
+                removed += 1;
+                if kept.len() >= 2 {
+                    let expected = kept[kept.len() - 2] + beat;
+                    if (at - expected).abs() < (last - expected).abs() {
+                        *kept.last_mut().expect("kept has two") = at;
+                    }
+                }
+            }
+            _ => kept.push(at),
+        }
+    }
+    // The missing ones in.
+    let mut filled: Vec<f64> = Vec::with_capacity(kept.len());
+    let mut added = 0;
+    for pair in kept.windows(2) {
+        filled.push(pair[0]);
+        let gap = pair[1] - pair[0];
+        if gap > 1.5 * beat {
+            let count = (gap / beat).round().max(2.0) as usize;
+            for step in 1..count {
+                filled.push(pair[0] + gap * step as f64 / count as f64);
+                added += 1;
+            }
+        }
+    }
+    filled.extend(kept.last());
+    (filled, added, removed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn holes_are_filled_and_extra_beats_taken_out() {
+        // 120 BPM, with beats 10 to 21 missing (a quiet part), beat 30 a little late, and two
+        // extra beats in a roll (at 16.2 and 16.25).
+        let mut beats: Vec<f64> = (0..40).map(|beat| beat as f64 * 0.5).collect();
+        beats.drain(10..22);
+        beats[18] += 0.05;
+        beats.extend([16.2, 16.25]);
+        beats.sort_by(f64::total_cmp);
+        let (regular, added, removed) = regularize(&beats);
+        assert_eq!((added, removed), (12, 2));
+        assert_eq!(regular.len(), 40);
+        assert!((regular[15] - 7.5).abs() < 1e-9, "{}", regular[15]);
+        assert!(
+            (regular[32] - 16.0).abs() < 1e-9,
+            "the beat stays, not the roll's hits"
+        );
+        assert!(regular.windows(2).all(|pair| pair[1] - pair[0] > 0.3));
+        assert_eq!(regularize(&[]), (Vec::new(), 0, 0));
+    }
 
     #[test]
     fn the_first_folder_that_has_the_models_wins() {
