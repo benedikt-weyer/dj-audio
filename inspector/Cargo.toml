@@ -1,0 +1,20 @@
+[package]
+name = "dj-audio-inspector"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Trying out dj-audio-analysis and dj-audio-playback: import songs, see what the analyses find, play them; a GUI and an MCP server"
+# (A tool for working on the crates, not released with them.)
+publish = false
+
+[dependencies]
+dj-audio-analysis = { path = "../analysis" }
+dj-audio-playback = { path = "../playback" }
+dirs = "7.0.0"
+iced = { version = "0.14", features = ["tokio", "canvas"] }
+rfd = "0.17.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"

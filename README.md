@@ -9,6 +9,8 @@ Audio for DJ software, in two crates that are released together:
   queue on its own audio thread, seeking, scratching, and Engine DJ's stems files (decrypted
   with a key the user gives, which is not part of this crate).
 
+And a tool for working on them, not released: `dj-audio-inspector` (`inspector/`).
+
 They come from [Open Engine Lib](https://github.com/benedikt-weyer/Open-Engine-Lib), which uses
 them, as does Open DJ Lighting.
 
@@ -27,6 +29,29 @@ them, as does Open DJ Lighting.
 
 With the Nix toolchain, `rten-gemm` (under Beat This!) needs the patch in `vendor/rten-gemm`
 (see `Cargo.toml`), in the workspace of the program that uses the crate.
+
+## Trying them out: the inspector
+
+`inspector/` is a small program around the crates, for testing them on real songs:
+
+- `cargo run --release -p dj-audio-inspector`: a window. Import songs (or drop them on it); each
+  is analysed in the background, and the song picked shows what was found: tempo, key, energy
+  (1 to 20) and vocals with Essentia's features, the beats and the first downbeat, a timeline
+  with the waveform (each beat's low, mid and high level, as Open DJ Lighting draws it), the cues
+  (mix in, breakdowns, drops, mix out), the bars, the parts (intro, groove, build-up, drop,
+  breakdown, outro) and the library's overview, how long each analysis took and what failed.
+  It plays the song (`dj-audio-playback`); a click on the timeline moves there.
+- `dj-audio-inspector mcp`: an MCP server on stdio, on the same library, with the tools
+  `import_song`, `list_songs`, `get_song` (`with_beats`, `with_levels`), `analyze_song` and
+  `remove_song`; for example `claude mcp add dj-audio-inspector -- <path>/dj-audio-inspector mcp`.
+- `dj-audio-inspector analyze <file>`: one song's analysis as JSON.
+
+The library is `library.json` in `$DJ_AUDIO_INSPECTOR_DATA`, else `dj-audio-inspector` in the
+user's data folder. The models are looked for in `$DJ_AUDIO_MODELS` (the dev shell fetches Beat
+This! there) and the data folders of Open Engine Lib and Open DJ Lighting (Essentia's in an
+`essentia` folder); ONNX Runtime is `$DJ_AUDIO_ONNXRUNTIME` (set by the dev shell).
+`DJ_AUDIO_INSPECTOR_SCREENSHOT=<file.ppm>` makes the window save a picture of itself after a few
+seconds, where no screen capture tool works.
 
 ## Releases
 
