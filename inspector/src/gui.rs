@@ -690,9 +690,21 @@ fn facts(report: &Report) -> Element<'_, Message> {
     ) {
         content = content.push(
             text(format!(
-                "Mix out at {}: after the last drop-out has ended (the structure had it at {})",
+                "Mix out at {}: where the low end comes back for the last time, at the end of the last drop-out or breakdown (the structure had it at {}){}",
                 stamp(now.seconds),
-                stamp(was)
+                stamp(was),
+                if dj_audio_analysis::events::leaves_bars(
+                    now.seconds,
+                    &report.beats,
+                    dj_audio_analysis::events::MIN_MIX_OUT_BARS
+                ) {
+                    String::new()
+                } else {
+                    format!(
+                        "; it leaves fewer than {} bars",
+                        dj_audio_analysis::events::MIN_MIX_OUT_BARS
+                    )
+                }
             ))
             .size(11)
             .color(muted()),

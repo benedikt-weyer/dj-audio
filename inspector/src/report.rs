@@ -328,13 +328,8 @@ pub fn analyze(path: &Path, progress: &(dyn Fn(Stage, f32) + Sync)) -> Result<Re
                 // The mix out after the last drop-out, leaving some bars.
                 let found_events = events::find(&report.beats, &columns, &found.sections);
                 if let Some(cue) = report.cues.iter_mut().find(|cue| cue.name == "Mix out") {
-                    let moved = events::mix_out(
-                        cue.seconds,
-                        &found_events,
-                        &report.beats,
-                        report.first_downbeat,
-                        events::MIN_MIX_OUT_BARS,
-                    );
+                    let moved =
+                        events::mix_out(cue.seconds, &found_events, &found.sections, &report.beats);
                     if (moved - cue.seconds).abs() > 1e-6 {
                         report.mix_out_from_structure = Some(cue.seconds);
                         cue.seconds = moved;
