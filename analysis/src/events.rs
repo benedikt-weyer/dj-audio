@@ -252,8 +252,9 @@ fn drop_outs(beats: &[f64], low: &[f32], loud: f32) -> Vec<Event> {
 }
 
 /// The mix out (seconds): where the low end comes back for the last time, the end of the last
-/// drop-out of `events` or of the last breakdown of `sections` (a break or quiet part the
-/// track goes on after), whichever is later, on the first beat at or after it; `found` (the
+/// drop-out of `events` or of the last part of `sections` without the full mix that the track
+/// goes on after (a breakdown, a build-up: where its drop starts), whichever is later, on the
+/// first beat at or after it; `found` (the
 /// structure's) if there is neither. A mix out should never cut a drop-out off, nor start in
 /// one. Whether it leaves `min_bars` bars before the end of the track: [`leaves_bars`].
 pub fn mix_out(found: f64, events: &[Event], sections: &[(f64, f64, State)], beats: &[f64]) -> f64 {
@@ -262,11 +263,11 @@ pub fn mix_out(found: f64, events: &[Event], sections: &[(f64, f64, State)], bea
         .filter(|event| event.kind == Kind::DropOut)
         .map(|event| event.end);
     let track_end = beats.last().copied().unwrap_or(f64::INFINITY);
+    // (A breakdown or a build-up; not an ending of beat or quiet: the track goes on after it.)
     let breakdown_ends = sections
         .iter()
-        .filter(|section| matches!(section.2, State::Break | State::Quiet))
+        .filter(|section| section.2 != State::Full)
         .map(|section| section.1)
-        // (Not a quiet ending: the track has to go on after it.)
         .filter(|&end| end < track_end - 1.0);
     let Some(last) = drop_out_ends.chain(breakdown_ends).max_by(f64::total_cmp) else {
         return found;
@@ -542,6 +543,18 @@ mod tests {
         // A quiet ending is no breakdown.
         let ending = [(0.0, 120.0, State::Full), (120.0, 127.5, State::Quiet)];
         assert_eq!(mix_out(100.0, &[], &ending, &beats), 100.0);
+        // The end of a build-up (a beat leading into the drop) after the last breakdown.
+        let build_up = [
+            (0.0, 40.0, State::Full),
+            (40.0, 56.0, State::Break),
+            (56.0, 72.0, State::Full),
+            (72.0, 80.0, State::Beat),
+            (80.0, 128.0, State::Full),
+        ];
+        assert_eq!(
+            mix_out(60.0, &[drop_out(20.0, 21.0)], &build_up, &beats),
+            80.0
+        );
         // After 90 s nineteen bars are left; after 126 s not even eight.
         assert!(leaves_bars(90.0, &beats, 8));
         assert!(!leaves_bars(126.0, &beats, 8));
