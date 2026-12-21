@@ -8,6 +8,8 @@
 //!   models run with ONNX Runtime (feature `character`; [`onnx`] loads the runtime).
 //! - [`waveform`]: the levels of the low, mid and high bands, 100 columns a second, for a
 //!   scrolling waveform; [`overview`]: the same for a whole-track overview.
+//! - [`events`]: short moments in the full parts: drop-outs (the kick pulled for a beat to two
+//!   bars) and ratchets (rolls of kick hits), from the low band of the waveform's peaks.
 //! - [`decode`]: decoding and resampling with ffmpeg, for the analyses that need it.
 //!
 //! The models are files, not part of the crate (their licences differ, and they are big): the
@@ -17,6 +19,7 @@ pub mod beats;
 #[cfg(feature = "character")]
 pub mod character;
 pub mod decode;
+pub mod events;
 #[cfg(feature = "character")]
 pub mod onnx;
 pub mod overview;

@@ -2,7 +2,8 @@
 //! background, and the song picked with what was found: the numbers (tempo, key, energy,
 //! vocals and Essentia's features), the timeline (the waveform as Open DJ Lighting draws it, the
 //! low, mid and high level of each beat, with the cues; the bars; the parts: intro, groove,
-//! build-up, drop, breakdown, outro; the library's own overview), how long each analysis took,
+//! build-up, drop, breakdown, outro; the moments: drop-outs and ratchets; the library's own
+//! overview), how long each analysis took,
 //! and what failed. The song plays through `dj-audio-playback`; a click on the timeline moves
 //! there.
 //!
@@ -638,6 +639,15 @@ fn part_color(part: Part) -> Color {
     }
 }
 
+/// A moment's color: drop-outs white, ratchets orange.
+fn moment_color(kind: &str) -> Color {
+    if kind == "Ratchet" {
+        Color::from_rgb(1.0, 0.62, 0.15)
+    } else {
+        Color::from_rgb(0.92, 0.92, 0.95)
+    }
+}
+
 /// A cue's color, from the structure's pads.
 fn cue_color(pad: u8) -> Color {
     let argb = dj_audio_analysis::structure::CUES
@@ -694,9 +704,17 @@ impl Timeline<'_> {
     const WAVEFORM: f32 = 120.0;
     const BARS: f32 = 10.0;
     const PARTS: f32 = 22.0;
+    /// A row of moments of one kind (drop-outs, ratchets).
+    const MOMENT_ROW: f32 = 14.0;
+    const MOMENTS: f32 = 2.0 * Self::MOMENT_ROW + 2.0;
     const OVERVIEW: f32 = 40.0;
-    const HEIGHT: f32 =
-        Self::CUES + Self::WAVEFORM + Self::BARS + Self::PARTS + Self::OVERVIEW + 12.0;
+    const HEIGHT: f32 = Self::CUES
+        + Self::WAVEFORM
+        + Self::BARS
+        + Self::PARTS
+        + Self::MOMENTS
+        + Self::OVERVIEW
+        + 14.0;
 }
 
 impl canvas::Program<Message> for Timeline<'_> {
@@ -843,8 +861,34 @@ impl canvas::Program<Message> for Timeline<'_> {
         }
         title(&mut frame, "Parts", top, Self::PARTS);
 
+        // The moments: a row for each kind, named on the left; marked on the waveform too.
+        let top = top + Self::PARTS + 2.0;
+        for (row, kind) in ["Drop-out", "Ratchet"].into_iter().enumerate() {
+            let row_top = top + row as f32 * (Self::MOMENT_ROW + 2.0);
+            let color = moment_color(kind);
+            for moment in report.moments.iter().filter(|m| m.kind == kind) {
+                let (from, to) = (x(moment.start), x(moment.end).max(x(moment.start) + 3.0));
+                frame.fill_rectangle(
+                    Point::new(from, waveform),
+                    Size::new(to - from, Self::WAVEFORM),
+                    Color { a: 0.25, ..color },
+                );
+                frame.fill_rectangle(
+                    Point::new(from, row_top),
+                    Size::new(to - from, Self::MOMENT_ROW),
+                    color,
+                );
+            }
+            let name = if kind == "Ratchet" {
+                "Ratchets"
+            } else {
+                "Drop-outs"
+            };
+            title(&mut frame, name, row_top, Self::MOMENT_ROW);
+        }
+
         // The library's overview (`overview.rs`): its steps over the whole length.
-        let top = top + Self::PARTS + 4.0;
+        let top = top + Self::MOMENTS + 4.0;
         let steps = report.overview.len().max(1) as f32;
         let step = width / steps;
         for (index, level) in report.overview.iter().enumerate() {

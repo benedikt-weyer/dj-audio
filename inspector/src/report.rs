@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use dj_audio_analysis::{beats, character, onnx, overview, structure, waveform};
+use dj_audio_analysis::{beats, character, events, onnx, overview, structure, waveform};
 use serde::{Deserialize, Serialize};
 
 /// The analyses, in the order they are made.
@@ -24,7 +24,7 @@ impl Stage {
         match self {
             Stage::Beats => "Beats and key",
             Stage::Overview => "Overview",
-            Stage::Waveform => "Waveform",
+            Stage::Waveform => "Waveform and moments",
             Stage::Structure => "Structure",
             Stage::Character => "Energy and vocals",
         }
@@ -54,6 +54,9 @@ pub struct Report {
     /// mid and high (above 5 kHz) band over each beat, against the song's loud beats (their
     /// 95th percentile is 255).
     pub levels: Vec<[u8; 3]>,
+    /// The drop-outs and ratchets (`events`), found on the waveform's low band.
+    #[serde(default)]
+    pub moments: Vec<Moment>,
     /// How long each analysis took, in milliseconds.
     pub timings: Vec<(Stage, u64)>,
     /// What could not be made, and why.
@@ -66,6 +69,17 @@ pub struct Section {
     pub end: f64,
     /// Full, Beat, Break or Quiet.
     pub state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Moment {
+    /// Drop-out or Ratchet.
+    pub kind: String,
+    pub start: f64,
+    pub end: f64,
+    pub beats: usize,
+    /// A ratchet's kick hits a beat (0 for a drop-out).
+    pub hits_per_beat: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -165,6 +179,7 @@ pub fn analyze(path: &Path, progress: &(dyn Fn(Stage, f32) + Sync)) -> Result<Re
         character: None,
         overview: Vec::new(),
         levels: Vec::new(),
+        moments: Vec::new(),
         timings: Vec::new(),
         notes: Vec::new(),
     };
@@ -225,7 +240,7 @@ pub fn analyze(path: &Path, progress: &(dyn Fn(Stage, f32) + Sync)) -> Result<Re
     progress(Stage::Waveform, 0.6);
     let started = Instant::now();
     let split = waveform::Split {
-        low_mid_hz: 150,
+        low_mid_hz: events::LOW_MID_HZ,
         mid_high_hz: 5_000,
     };
     match waveform::analyze_file(path, split) {
@@ -234,6 +249,17 @@ pub fn analyze(path: &Path, progress: &(dyn Fn(Stage, f32) + Sync)) -> Result<Re
                 report.duration = peaks.duration_seconds;
             }
             report.levels = levels(&report.beats, &peaks.columns);
+            // (The moments from the same peaks: their low band is split the same.)
+            report.moments = events::find(&report.beats, &peaks.columns)
+                .into_iter()
+                .map(|event| Moment {
+                    kind: event.kind.name().to_owned(),
+                    start: event.start,
+                    end: event.end,
+                    beats: event.beats,
+                    hits_per_beat: event.hits_per_beat,
+                })
+                .collect();
         }
         Err(error) => report.notes.push(format!("no waveform: {error:?}")),
     }
@@ -436,6 +462,13 @@ impl Report {
                 "start": (start * 100.0).round() / 100.0,
                 "end": (end * 100.0).round() / 100.0,
             })).collect::<Vec<_>>(),
+            "moments": self.moments.iter().map(|m| serde_json::json!({
+                "kind": m.kind,
+                "start": (m.start * 100.0).round() / 100.0,
+                "end": (m.end * 100.0).round() / 100.0,
+                "beats": m.beats,
+                "hits_per_beat": (m.hits_per_beat > 0).then_some(m.hits_per_beat),
+            })).collect::<Vec<_>>(),
             "sections": self.sections,
             "cues": self.cues,
             "character": self.character,
@@ -514,6 +547,7 @@ mod tests {
             character: None,
             overview: Vec::new(),
             levels: Vec::new(),
+            moments: Vec::new(),
             timings: Vec::new(),
             notes: Vec::new(),
         }

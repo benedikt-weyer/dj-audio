@@ -20,8 +20,8 @@ const INVALID_PARAMS: i64 = -32602;
 
 const INSTRUCTIONS: &str = "dj-audio-inspector: tries out the dj-audio-analysis crate on songs. \
 import_song analyses a song file (beats and downbeats with Beat This!, the key with \
-libKeyFinder, the structure: intro, drops, breakdowns, outro and the cues, energy 1-20 and \
-vocals with Essentia's models) and keeps it in the library the inspector's window shows; \
+libKeyFinder, the structure: intro, drops, breakdowns, outro and the cues, the drop-outs and \
+ratchets, energy 1-20 and vocals with Essentia's models) and keeps it in the library the inspector's window shows; \
 list_songs and get_song say what was found.";
 
 /// The tools: name, description, the properties of its arguments, the required ones.
@@ -45,7 +45,9 @@ fn tools() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
         (
             "get_song",
             "What the analysis of a song found: tempo, key, the parts (intro, drops, \
-             breakdowns, outro), the structure's sections and cues, energy and vocals, how long \
+             breakdowns, outro), the moments (drop-outs: the kick pulled for a beat to two \
+             bars; ratchets: rolls of kick hits, with their hits a beat), the structure's \
+             sections and cues, energy and vocals, how long \
              each analysis took, and what failed; with_beats adds the beats and downbeats, \
              with_levels the waveform (low, mid, high level of each beat, 0-255).",
             json!({"id": id, "with_beats": {"type": "boolean"}, "with_levels": {"type": "boolean"}}),

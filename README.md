@@ -4,7 +4,8 @@ Audio for DJ software, in two crates that are released together:
 
 - [`dj-audio-analysis`](https://crates.io/crates/dj-audio-analysis): analysing tracks: beats and
   downbeats (Beat This!), key (libKeyFinder), structure (mix in, breakdowns, drops, mix out),
-  energy and vocals (Essentia's models through ONNX Runtime), waveforms and overviews.
+  drop-outs and ratchets (`events`), energy and vocals (Essentia's models through ONNX
+  Runtime), waveforms and overviews.
 - [`dj-audio-playback`](https://crates.io/crates/dj-audio-playback): playing tracks: a play
   queue on its own audio thread, seeking, scratching, and Engine DJ's stems files (decrypted
   with a key the user gives, which is not part of this crate).
@@ -39,7 +40,8 @@ With the Nix toolchain, `rten-gemm` (under Beat This!) needs the patch in `vendo
   (1 to 20) and vocals with Essentia's features, the beats and the first downbeat, a timeline
   with the waveform (each beat's low, mid and high level, as Open DJ Lighting draws it), the cues
   (mix in, breakdowns, drops, mix out), the bars, the parts (intro, groove, build-up, drop,
-  breakdown, outro) and the library's overview, how long each analysis took and what failed.
+  breakdown, outro), the moments (drop-outs: the kick pulled for a beat to two bars; ratchets:
+  rolls of kick hits) and the library's overview, how long each analysis took and what failed.
   It plays the song (`dj-audio-playback`); a click on the timeline moves there.
 - `dj-audio-inspector mcp`: an MCP server on stdio, on the same library, with the tools
   `import_song`, `list_songs`, `get_song` (`with_beats`, `with_levels`), `analyze_song` and
