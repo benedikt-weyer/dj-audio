@@ -334,8 +334,10 @@ pub fn analyze(path: &Path, progress: &(dyn Fn(Stage, f32) + Sync)) -> Result<Re
                         state: format!("{state:?}"),
                     })
                     .collect();
-                report.cues = found
-                    .cues
+                // (The breakdowns and drops where the parts have them.)
+                let found_cues =
+                    parts::cues(&report.parts(), &found.cues, report.bpm.unwrap_or(128.0));
+                report.cues = found_cues
                     .iter()
                     .map(|&(cue, seconds)| Cue {
                         pad: structure::CUES[cue].0,

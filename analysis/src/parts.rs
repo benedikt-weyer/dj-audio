@@ -301,6 +301,60 @@ fn rise(
     (on_bar >= from + 2.0 * bar).then_some(on_bar)
 }
 
+/// The structure's cues (`structure::CUES` indices with seconds) with the breakdowns and drops
+/// taken from the `parts`. A breakdown is a stretch between two drops with a breakdown or a
+/// build-up in it: its cue is where the first of those starts, its drop's where the drop after
+/// it starts. Breakdown 1 is the first, Breakdown 2 the longest after it (from the end of the
+/// drop before to the drop after; of two within a bar of each other the earlier). A track whose
+/// parts have no drop keeps the structure's; one with a drop but no breakdown has none.
+pub fn cues(parts: &[(f64, f64, Part)], cues: &[(usize, f64)], bpm: f64) -> Vec<(usize, f64)> {
+    const BREAKDOWNS: [usize; 2] = [1, 4];
+    const DROPS: [usize; 2] = [3, 5];
+    if !parts.iter().any(|part| part.2 == Part::Drop) {
+        return cues.to_vec();
+    }
+    // (Breakdown cue, drop cue, how long since the drop before.)
+    let mut found: Vec<(f64, f64, f64)> = Vec::new();
+    let mut after_drop = false;
+    let mut drop_end = 0.0;
+    let mut start: Option<f64> = None;
+    for &(at, end, part) in parts {
+        match part {
+            Part::Drop => {
+                if let (true, Some(from)) = (after_drop, start) {
+                    found.push((from, at, at - drop_end));
+                }
+                after_drop = true;
+                drop_end = end;
+                start = None;
+            }
+            Part::Breakdown | Part::BuildUp if after_drop && start.is_none() => start = Some(at),
+            _ => {}
+        }
+    }
+    let bar = 240.0 / bpm.max(1.0);
+    let mut chosen: Vec<(f64, f64, f64)> = found.first().copied().into_iter().collect();
+    let mut second: Option<(f64, f64, f64)> = None;
+    for &candidate in found.iter().skip(1) {
+        if second.is_none_or(|best| candidate.2 > best.2 + bar) {
+            second = Some(candidate);
+        }
+    }
+    chosen.extend(second);
+
+    let mut moved: Vec<(usize, f64)> = cues
+        .iter()
+        .copied()
+        .filter(|(cue, _)| !BREAKDOWNS.contains(cue) && !DROPS.contains(cue))
+        .collect();
+    for (n, &(breakdown, drop, _)) in chosen.iter().enumerate() {
+        moved.push((BREAKDOWNS[n], breakdown));
+        moved.push((DROPS[n], drop));
+    }
+    moved.sort_by(|a, b| a.1.total_cmp(&b.1));
+    moved
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,5 +490,79 @@ mod tests {
                 Part::Drop
             ]
         );
+    }
+
+    #[test]
+    fn the_breakdown_and_drop_cues_follow_the_parts() {
+        use Part::*;
+        // (120 BPM: a bar is 2 s.) The first stretch is a build-up after a drop; the second, a
+        // groove and a breakdown (11 s after the drop before) is the longest after it; the
+        // short build-up later (6 s) is not; Breakdown 2 is where the breakdown starts.
+        let parts = [
+            (0.0, 14.0, Intro),
+            (14.0, 62.0, Drop),
+            (62.0, 88.0, BuildUp),
+            (88.0, 131.0, Drop),
+            (131.0, 135.0, Groove),
+            (135.0, 142.0, Breakdown),
+            (142.0, 160.0, Drop),
+            (160.0, 166.0, BuildUp),
+            (166.0, 200.0, Drop),
+        ];
+        let structure = [
+            (0, 0.0),
+            (1, 6.0),
+            (3, 14.0),
+            (4, 148.0),
+            (5, 173.0),
+            (2, 187.0),
+        ];
+        assert_eq!(
+            cues(&parts, &structure, 120.0),
+            [
+                (0, 0.0),
+                (1, 62.0),
+                (3, 88.0),
+                (4, 135.0),
+                (5, 142.0),
+                (2, 187.0)
+            ]
+        );
+        // Of two as long, the earlier.
+        let even = [
+            (0.0, 30.0, Drop),
+            (30.0, 40.0, Breakdown),
+            (40.0, 60.0, Drop),
+            (60.0, 70.0, Breakdown),
+            (70.0, 90.0, Drop),
+            (90.0, 101.0, Breakdown),
+            (101.0, 130.0, Drop),
+        ];
+        assert_eq!(
+            cues(&even, &structure, 120.0),
+            [
+                (0, 0.0),
+                (1, 30.0),
+                (3, 40.0),
+                (4, 60.0),
+                (5, 70.0),
+                (2, 187.0)
+            ]
+        );
+        // One breakdown: no second, even if the structure found one.
+        let one = [
+            (0.0, 30.0, Drop),
+            (30.0, 40.0, Breakdown),
+            (40.0, 190.0, Drop),
+        ];
+        assert_eq!(
+            cues(&one, &structure, 120.0),
+            [(0, 0.0), (1, 30.0), (3, 40.0), (2, 187.0)]
+        );
+        // A drop but no breakdown: none. No drop: the structure's.
+        let drop = [(0.0, 10.0, Intro), (10.0, 190.0, Drop)];
+        assert_eq!(cues(&drop, &structure, 120.0), [(0, 0.0), (2, 187.0)]);
+        let groove = [(0.0, 190.0, Groove)];
+        assert_eq!(cues(&groove, &structure, 120.0), structure);
     }
 }
